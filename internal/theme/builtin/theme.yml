@@ -1,0 +1,8 @@
+# The built-in theme of semiotics (spec section 13.7).
+name: semiotics-default
+version: 1.0.0
+# Compatible semiotics versions (THM-4). Development builds skip the check.
+semiotics: ">=0.1.0-0 <2.0.0-0"
+# The built-in Content-Security-Policy (spec section 15.3).
+csp: "default-src 'self'; img-src 'self' data: https:; media-src 'self' https:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+params: {}

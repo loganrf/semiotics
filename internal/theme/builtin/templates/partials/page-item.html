@@ -1,0 +1,10 @@
+{{- /* One page in a list. Call with a Page. */ -}}
+<li class="page-item">
+<a class="page-item-link" href="{{ .URL }}">{{ .Title }}</a>
+{{- if not .Updated.IsZero }}
+<time class="page-item-date" datetime="{{ iso8601 .Updated }}">{{ date "2 Jan 2006" .Updated }}</time>
+{{- end }}
+{{- with .Summary }}
+<p class="page-item-summary">{{ truncate 160 . }}</p>
+{{- end }}
+</li>

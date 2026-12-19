@@ -1,0 +1,14 @@
+<nav id="_nav" class="site-nav" aria-label="Notes">
+<div class="nav-head">
+<p class="nav-title">Notes</p>
+<a class="nav-close" href="#">Close<span class="visually-hidden"> menu</span></a>
+</div>
+{{- with .Site.Root }}
+{{ template "partials/tree.html" (dict "Folder" . "Page" $.Page) }}
+{{- end }}
+{{- with .Site.TagsURL }}
+<ul class="tree nav-extra">
+<li class="tree-note"><a class="tree-link" href="{{ . }}"{{ if eq . $.Page.URL }} aria-current="page"{{ end }}>All tags</a></li>
+</ul>
+{{- end }}
+</nav>

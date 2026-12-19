@@ -727,7 +727,7 @@ The built-in theme includes KaTeX and Mermaid as local files. It loads no script
 ### 11.4 Folder pages
 
 - **FOLD-1** A folder page exists for each folder that contains at least one published note, directly or in a subfolder.
-- **FOLD-2** A folder note gives the content of the folder page. A folder note is `index.md` in the folder, or a note with the same name as the folder (`Projects/Projects.md`). If both exist, `index.md` has priority. The folder note has no page of its own.
+- **FOLD-2** A folder note gives the content of the folder page. A folder note is one of these notes, in this order of priority: `index.md` in the folder, a note in the folder with the same name as the folder (`Projects/Projects.md`), or a note next to the folder with the same name as the folder (`Projects.md`). The folder note has no page of its own.
 - **FOLD-3** The folder page lists the subfolders and the notes. The sort order is: the `order` property (low to high, notes without `order` come last), then the title in natural order, without case. In natural order, `2` comes before `10`.
 
 ### 11.5 Home page
@@ -918,7 +918,7 @@ The root value of each template has two fields: `.Site` and `.Page`.
 - **DEF-6** For a note with only text, one page load transfers at most 100 KB of HTML, CSS, and JavaScript after compression.
 - **DEF-7** A note page has these parts:
   - A header with the site title and the search box.
-  - Side navigation with the folder tree.
+  - Side navigation with the folder tree. The tree opens only the folders on the path of the page. It shows at most 50 notes of a folder, the current note, and a link to the folder page. (Reason: the size of each page must not increase with the number of notes in the vault.)
   - The note content.
   - A table of contents, on wide screens.
   - Tags, backlinks, and dates.
@@ -1560,4 +1560,6 @@ These notes are suggestions for a Go implementation (decision D1). They are not 
 - **Compression:** keep compressed files by content hash, and use them again in the next build. Use a medium Brotli level for speed.
 - **ACME:** `golang.org/x/crypto/acme/autocert` or `github.com/caddyserver/certmagic`.
 - **Base image:** `gcr.io/distroless/static-debian12:nonroot`. Its user ID is 65532 (OPS-2).
+- **Memory:** a build of 10,000 notes keeps about 400 MB of live data. Without a limit, the Go garbage collector lets the process grow to more than 1 GiB. The image sets `GOMEMLIMIT=768MiB`.
+- **`file://` URLs:** go-git starts the `git` binary for `file://` URLs. The image has no `git` binary, so semiotics serves `file://` URLs with the go-git server in the process.
 - **Search in the built-in theme:** a small client library, for example MiniSearch, as a local file.

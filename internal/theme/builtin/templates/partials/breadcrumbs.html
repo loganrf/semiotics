@@ -1,0 +1,12 @@
+{{- /* Breadcrumbs from the home page to the current page (PAGE-3). The last item
+   is the current page, as text. */ -}}
+{{- with .Page.Breadcrumbs }}{{ if gt (len .) 1 }}
+{{- $last := index (reverse .) 0 }}
+<nav class="breadcrumbs" aria-label="Breadcrumbs">
+<ol>
+{{- range . }}
+<li>{{ if eq .URL $last.URL }}<span aria-current="page">{{ .Title }}</span>{{ else }}<a href="{{ .URL }}">{{ .Title }}</a>{{ end }}</li>
+{{- end }}
+</ol>
+</nav>
+{{- end }}{{ end }}

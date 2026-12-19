@@ -1,0 +1,28 @@
+{{- /* The subfolders and notes of a folder (FOLD-3). Call with a Folder. */ -}}
+{{- with .Folders }}
+<section class="listing">
+<h2>Folders</h2>
+<ul class="folder-list">
+{{- range . }}
+{{- $n := len .Notes }}{{ $f := len .Folders }}
+<li><a href="{{ .URL }}"><span class="folder-name">{{ .Title }}</span>
+{{- if or $n $f }} <span class="count">
+{{- if $n }}{{ $n }} {{ if eq $n 1 }}note{{ else }}notes{{ end }}{{ end }}
+{{- if and $n $f }}, {{ end }}
+{{- if $f }}{{ $f }} {{ if eq $f 1 }}folder{{ else }}folders{{ end }}{{ end -}}
+</span>
+{{- end }}</a></li>
+{{- end }}
+</ul>
+</section>
+{{- end }}
+{{- with .Notes }}
+<section class="listing">
+<h2>Notes</h2>
+<ul class="page-list">
+{{- range . }}
+{{ template "partials/page-item.html" . }}
+{{- end }}
+</ul>
+</section>
+{{- end }}

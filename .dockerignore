@@ -1,0 +1,5 @@
+.git
+*.md
+!internal/**/*.md
+Dockerfile
+.github

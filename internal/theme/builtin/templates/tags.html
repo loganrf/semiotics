@@ -1,0 +1,21 @@
+{{ define "main" -}}
+{{ template "partials/breadcrumbs.html" . }}
+<article class="article tags-page">
+<header class="article-header">
+<h1 class="article-title">{{ default "Tags" .Page.Title }}</h1>
+{{- $n := len .Site.Tags }}
+<p class="page-meta"><span>{{ $n }} {{ if eq $n 1 }}tag{{ else }}tags{{ end }}</span></p>
+</header>
+<div class="article-body">
+{{- with .Site.Tags }}
+<ul class="tag-index">
+{{- range . }}
+<li{{ if .Parent }} class="is-nested"{{ end }}><a class="tag" href="{{ .URL }}">#{{ .Title }}</a> <span class="count">{{ .Count }}<span class="visually-hidden"> {{ if eq .Count 1 }}note{{ else }}notes{{ end }}</span></span></li>
+{{- end }}
+</ul>
+{{- else }}
+<p>No tags yet.</p>
+{{- end }}
+</div>
+</article>
+{{- end }}

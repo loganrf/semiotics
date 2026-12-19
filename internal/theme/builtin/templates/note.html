@@ -1,0 +1,18 @@
+{{ define "main" -}}
+{{ template "partials/breadcrumbs.html" . }}
+<article class="article note{{ range .Page.CSSClasses }} {{ . }}{{ end }}">
+<header class="article-header">
+<h1 class="article-title">{{ .Page.Title }}</h1>
+{{ template "partials/page-meta.html" . }}
+</header>
+{{ template "partials/toc.html" . }}
+<div class="article-body">
+<div class="content">
+{{ .Page.Content }}
+</div>
+</div>
+<footer class="article-footer">
+{{- template "partials/backlinks.html" . }}
+</footer>
+</article>
+{{- end }}
