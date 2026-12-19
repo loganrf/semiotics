@@ -1,0 +1,1563 @@
+# semiotics specification
+
+| Item | Value |
+| --- | --- |
+| Status | Draft |
+| Version | 0.1 |
+| Date | 2026-12-19 |
+| Scope | semiotics v1 |
+
+This document specifies semiotics v1. Section 22 lists the decisions to confirm before implementation starts.
+
+## Contents
+
+1. [Purpose](#1-purpose)
+2. [Document conventions](#2-document-conventions)
+3. [Terms](#3-terms)
+4. [User workflow](#4-user-workflow)
+5. [System overview](#5-system-overview)
+6. [Configuration](#6-configuration)
+7. [Repository sync](#7-repository-sync)
+8. [Triggers](#8-triggers)
+9. [Content selection](#9-content-selection)
+10. [Markdown and Obsidian syntax](#10-markdown-and-obsidian-syntax)
+11. [URLs and routes](#11-urls-and-routes)
+12. [Generated pages and files](#12-generated-pages-and-files)
+13. [Themes](#13-themes)
+14. [Build](#14-build)
+15. [HTTP server](#15-http-server)
+16. [Operations](#16-operations)
+17. [Security](#17-security)
+18. [Non-functional requirements](#18-non-functional-requirements)
+19. [Examples](#19-examples)
+20. [Acceptance tests](#20-acceptance-tests)
+21. [Milestones](#21-milestones)
+22. [Decisions to confirm](#22-decisions-to-confirm)
+- [Appendix A. Implementation notes](#appendix-a-implementation-notes-non-normative)
+
+---
+
+## 1. Purpose
+
+semiotics publishes a Git repository of Markdown notes as a website. The owner runs semiotics as one Docker container on their own server. When the owner pushes to the repository, semiotics updates the site automatically.
+
+The main input is an Obsidian vault. A plain folder of Markdown files also works.
+
+### 1.1 Goals
+
+| ID | Goal |
+| --- | --- |
+| G1 | An owner who knows Docker and Git can install semiotics in 15 minutes or less. |
+| G2 | With a webhook, a change is live 20 seconds or less after the push (1,000 notes). Without a webhook, a change is live after one poll interval and one build. |
+| G3 | For the syntax in section 10, a published note looks the same as in Obsidian reading view, with the theme styles. |
+| G4 | semiotics publishes only the content that the publish rules select. Content that is not published does not appear in any output. |
+| G5 | A failed sync or a failed build does not change the live site. |
+| G6 | A theme can change all HTML and all styles of the site. |
+
+### 1.2 Non-goals for v1
+
+- Edit notes in the browser.
+- User accounts, login, or access control for pages. All published pages are public.
+- More than one site in one container. Run one container for each site.
+- Output of Obsidian plugins (Dataview, Tasks queries, Excalidraw) and Canvas files. Refer to section 10.9.
+- Comments, analytics, or other third-party services.
+- Graph view.
+- Incremental builds. Each build renders all notes.
+
+---
+
+## 2. Document conventions
+
+| Word | Meaning |
+| --- | --- |
+| must | The requirement is mandatory. |
+| should | The requirement is recommended. If the implementation does not obey it, record the reason. |
+| can | The feature is optional. |
+
+- A requirement ID (for example `SYNC-3`) identifies each requirement. The tests in section 20 refer to these IDs.
+- A path in `code` is relative to the repository root, unless the text says "container path".
+- Durations use a number and a unit: `s`, `m`, or `h`. Examples: `90s`, `5m`, `1h`.
+- This document uses the rules of ASD-STE100 Simplified Technical English where practical.
+
+---
+
+## 3. Terms
+
+| Term | Meaning |
+| --- | --- |
+| Repository | The Git repository that contains the notes. |
+| Content root | The folder in the repository that semiotics publishes. The default is the repository root. |
+| Note | A file in the content root with the extension `.md`. |
+| Attachment | A file in the content root that is not a note. Examples: an image, a PDF. |
+| Published note | A note that the publish rules select (section 9.2). |
+| Wikilink | An Obsidian link with the form `[[target]]`. |
+| Embed | An Obsidian link with the form `![[target]]`. It puts the target content into the page. |
+| Frontmatter | The YAML block at the start of a note, between two `---` lines. Obsidian calls these values "properties". |
+| Slug | The URL path segment that semiotics makes from a file name or a folder name. |
+| Sync | The step that gets the latest commit of the branch from the Git host. |
+| Build | The step that makes the site files from one commit and one theme. |
+| Build output | The folder of files that one build makes. |
+| Live build | The build output that the HTTP server uses now. |
+| Theme | The templates and static files that control the HTML and the look of the site. |
+| Trigger | An event that starts a sync: the process start, the poll timer, a webhook call, or a signal. |
+| Owner | The person who runs semiotics and writes the notes. |
+| Visitor | A person or a program that reads the site. |
+
+---
+
+## 4. User workflow
+
+### 4.1 Install semiotics
+
+1. Put your notes in a Git repository.
+2. Push the repository to a Git host, for example GitHub, GitLab, Gitea, or Forgejo.
+3. If the repository is private, make a read-only credential:
+   - For SSH, make a deploy key without a passphrase. Add the public key to the repository.
+   - For HTTPS, make an access token with read access to the repository.
+4. Point a DNS record for your domain to your server.
+5. Start the container with the minimum variables: `SEMIOTICS_DOMAIN`, `SEMIOTICS_REPO_URL`, and the credential (section 6.2).
+6. Map a host port to container port 8080, for example `-p 8080:8080`.
+7. Optional: Put a reverse proxy in front of the container for TLS (section 15.1).
+8. Optional: Add a webhook on the Git host for fast updates (section 8.3).
+9. Open `https://<domain>/` in a browser. Make sure that the home note shows.
+
+Section 19 has full examples.
+
+### 4.2 Publish a change
+
+1. Edit your notes in Obsidian or in a text editor.
+2. Commit the change and push it to the published branch.
+
+semiotics then does these steps automatically:
+
+1. It gets a trigger from the webhook or the poll timer.
+2. It does a sync.
+3. It makes a new build.
+4. When the build is complete, the new build becomes the live build. Visitors see the change at the next page load.
+
+If the sync or the build fails, the previous build stays live. The container log shows the cause (section 16.4).
+
+---
+
+## 5. System overview
+
+### 5.1 Components
+
+```mermaid
+flowchart LR
+  owner([Owner]) -- git push --> host[(Git host)]
+  host -- webhook --> queue[Job queue]
+  timer[Poll timer] --> queue
+  signal[SIGHUP] --> queue
+  queue --> sync[Sync]
+  sync -- fetch --> host
+  sync --> build[Build]
+  theme[(Theme)] --> build
+  build --> out[(Build outputs in /data)]
+  out --> http[HTTP server]
+  http --> visitor([Visitor])
+```
+
+| Component | Function |
+| --- | --- |
+| HTTP server | Serves the live build. Receives webhook calls. Serves the system endpoints. |
+| Job queue | Collects triggers. Runs one sync-and-build job at a time. |
+| Sync | Clones or fetches the repository. Checks out the tip of the branch. |
+| Build | Reads the notes, resolves links, applies the theme, and writes a build output. Makes the new build output live. |
+
+semiotics is one process in one container. It uses no external database and no external queue.
+
+### 5.2 Container paths
+
+| Container path | Contents | Keep on a volume |
+| --- | --- | --- |
+| `/data/repo/` | Working tree of the repository. semiotics owns it. Do not edit it. | Recommended |
+| `/data/builds/<build-id>/` | One build output (section 14.3). | Recommended |
+| `/data/builds/current` | Symbolic link to the live build. | Recommended |
+| `/data/state/` | `known_hosts` and `state.json`. | Recommended |
+| `/data/acme/` | TLS certificates. Only for TLS mode `acme`. | Yes, if used |
+| `/run/secrets/` | Secret files, for example the SSH key. Read-only. | Not applicable |
+| `/tmp/` | Temporary files. | No |
+
+Mount a volume at `/data`. Without a volume, semiotics clones the repository again at each start. The site is then not available until the first build is complete.
+
+Build ID format: `<UTC time as YYYYMMDDTHHMMSSZ>-<first 12 characters of the commit SHA>`. Example: `20261219T212200Z-3f9a1c2e7b40`.
+
+---
+
+## 6. Configuration
+
+### 6.1 Sources and precedence
+
+semiotics reads configuration from three sources:
+
+1. Environment variables of the container. They hold deployment values and secrets.
+2. The file `semiotics.yml` at the repository root. It holds site values and content values. The file is optional.
+3. Built-in defaults.
+
+If a value is in more than one source, the environment variable has priority. `semiotics.yml` has priority over the default.
+
+semiotics reads environment variables one time, at the start. A change to an environment variable needs a container restart. semiotics reads `semiotics.yml` again at each build.
+
+All relative paths in configuration are relative to the repository root.
+
+### 6.2 Environment variables
+
+"Secret" in the Default column means that the variable also has a `_FILE` form (section 6.3).
+
+**Site**
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SEMIOTICS_DOMAIN` | Mandatory | Host name of the site, for example `notes.example.com`. A port is permitted for tests (`localhost:8080`). No scheme. No path. semiotics uses it for all absolute URLs. |
+| `SEMIOTICS_SITE_SCHEME` | `https` | Scheme for absolute URLs. Use `http` only for tests on a local network. |
+| `SEMIOTICS_CONTENT_ROOT` | `.` | Folder to publish. Overrides `content_root`. |
+| `SEMIOTICS_HOME_NOTE` | Automatic | Path of the note for `/`. Overrides `home`. Refer to section 11.5. |
+| `SEMIOTICS_THEME_PATH` | Built-in theme | Path of the theme folder. A relative path is in the repository. An absolute path is a container path, for example a mounted volume. Overrides `theme.path`. |
+
+**Repository**
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SEMIOTICS_REPO_URL` | Mandatory | Clone URL. Permitted forms: `git@host:owner/repo.git`, `ssh://...`, `https://...`, `file:///path` (for tests). The URL must not contain a password or a token. |
+| `SEMIOTICS_REPO_BRANCH` | Default branch of the remote | Branch to publish. |
+| `SEMIOTICS_SSH_KEY_FILE` | `/run/secrets/semiotics_ssh_key`, if the file exists | Private SSH key. Types: Ed25519, ECDSA, and RSA with 3072 bits or more. |
+| `SEMIOTICS_SSH_KEY_PASSPHRASE` | None. Secret. | Passphrase of the SSH key, if it has one. |
+| `SEMIOTICS_SSH_HOST_KEY_CHECK` | `accept-new` | `accept-new` or `strict`. Refer to section 7.2. |
+| `SEMIOTICS_SSH_KNOWN_HOSTS_FILE` | None | `known_hosts` file for the Git host. Necessary for `strict`. |
+| `SEMIOTICS_REPO_USERNAME` | `git` | User name for HTTPS. |
+| `SEMIOTICS_REPO_TOKEN` | None. Secret. | Token or password for HTTPS. |
+| `SEMIOTICS_GIT_DEPTH` | `0` | Clone depth. `0` gets the full history. A different value removes dates from Git (section 9.5). |
+
+**Server**
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SEMIOTICS_PORT` | `8080` | TCP port for HTTP in the container. Map a host port to it with `-p <host port>:8080`. |
+| `SEMIOTICS_TLS_MODE` | `off` | `off` or `acme` (milestone M3). Refer to section 15.1. |
+| `SEMIOTICS_ACME_EMAIL` | None | Contact email for the ACME account. Necessary for TLS mode `acme`. |
+| `SEMIOTICS_CSP` | Value from the theme | Value of the `Content-Security-Policy` header. `off` removes the header. |
+| `SEMIOTICS_ACCESS_LOG` | `false` | `true` writes one log line for each HTTP request. |
+| `SEMIOTICS_TRUSTED_PROXIES` | None | Comma-separated list of CIDR ranges. semiotics reads the client address from `X-Forwarded-For` only for requests from these ranges. |
+
+**Triggers**
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SEMIOTICS_WEBHOOK_SECRET` | None. Secret. | Webhook secret. If it has no value, the webhook endpoint is off. |
+| `SEMIOTICS_POLL_INTERVAL` | `5m` | Time between two polls. `0` stops the poll timer. Minimum: `30s`. |
+| `SEMIOTICS_DEBOUNCE` | `2s` | Quiet time before a job starts (section 8.2). |
+
+**Build, administration, and logs**
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SEMIOTICS_STRICT` | `false` | `true` changes build warnings into build errors. |
+| `SEMIOTICS_BUILD_RETENTION` | `3` | Number of build outputs to keep, with the live build. Minimum: 2. |
+| `SEMIOTICS_DATA_DIR` | `/data` | Container path for persistent data. |
+| `SEMIOTICS_ADMIN_TOKEN` | None. Secret. | Bearer token for `/_semiotics/status`. If it has no value, the endpoint is off. |
+| `SEMIOTICS_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `SEMIOTICS_LOG_FORMAT` | `text` | `text` or `json`. |
+
+### 6.3 Secrets
+
+For each secret variable `<NAME>`, semiotics also reads `<NAME>_FILE`. Its value is the container path of a file that holds the secret. semiotics removes one newline at the end of the file content.
+
+- **CFG-1** If `<NAME>` and `<NAME>_FILE` both have a value, semiotics must stop with a configuration error.
+- **CFG-2** semiotics must not write a secret value to the logs, to an HTTP response, or to a build output.
+- **CFG-3** semiotics must accept a key file or a secret file with any file mode, if the process can read the file. (Bind mounts and Docker secrets often have mode `0444` or the owner `root`.)
+
+Use the `_FILE` variables with Docker secrets or read-only bind mounts. Do not put secrets in an image or in the notes repository.
+
+### 6.4 Repository configuration file
+
+The file `semiotics.yml` at the repository root controls the site and the content. All keys are optional. The values in this example are the defaults.
+
+```yaml
+content_root: "."            # Folder to publish.
+home: ""                     # Note for "/". Empty: automatic (section 11.5).
+
+site:
+  title: ""                  # Empty: the domain.
+  description: ""
+  language: en               # BCP 47 language tag for <html lang>.
+  author: ""
+  timezone: UTC              # IANA time zone. For date display and for dates without a time zone.
+  image: ""                  # Default Open Graph image. Attachment path or URL.
+  indexing: true             # false: tell search engines not to index the site.
+
+theme:
+  path: ""                   # Empty: built-in theme.
+  custom_css: ""             # CSS file that loads after the theme CSS. Example: publish.css
+  params: {}                 # Free values for theme templates.
+
+publish:
+  mode: all                  # all | opt-in
+  include: []                # Mode opt-in: patterns of notes to publish without frontmatter.
+  exclude: []                # Patterns of files and folders that semiotics must not publish.
+  attachments: referenced    # referenced | all
+
+markdown:
+  hard_line_breaks: true     # Same as Obsidian with "Strict line breaks" off.
+  raw_html: true             # false: escape HTML in notes.
+  unsupported_blocks: hide   # hide | code. Refer to section 10.9.
+
+urls:
+  lowercase: true            # Lowercase slugs.
+  tags_path: tags            # URL prefix for tag pages.
+
+features:
+  backlinks: true
+  toc: true
+  search: true
+  feed: true
+  math: true
+  mermaid: true
+
+feed:
+  include: ["**"]            # Patterns of notes for the feed.
+  sort: updated              # updated | created
+  limit: 20
+  content: summary           # summary | full
+```
+
+Patterns use the gitignore syntax. They are relative to the repository root.
+
+- **CFG-4** If `semiotics.yml` is not valid YAML, or a key has an incorrect type, the build must fail. The error must give the key and the line number.
+- **CFG-5** An unknown key must cause a warning, not an error. This lets an older semiotics version read a newer file.
+
+### 6.5 Start-up checks
+
+- **CFG-6** semiotics must check all environment variables before it starts the HTTP server.
+- **CFG-7** If a mandatory variable has no value, or a value is not valid, semiotics must write one error line for each problem. Then it must stop with exit code 2.
+
+Examples of values that are not valid:
+
+- A domain with a scheme or a path.
+- A poll interval of less than `30s`, other than `0`.
+- A repository URL that contains a password or a token.
+- TLS mode `acme` without `SEMIOTICS_ACME_EMAIL`.
+
+---
+
+## 7. Repository sync
+
+### 7.1 Transport and authentication
+
+| URL form | Authentication |
+| --- | --- |
+| `https://`, public repository | None |
+| `https://`, private repository | `SEMIOTICS_REPO_USERNAME` and `SEMIOTICS_REPO_TOKEN` |
+| `git@host:path` or `ssh://` | `SEMIOTICS_SSH_KEY_FILE` |
+| `file://` | None. For tests and local mounts. |
+
+- **SYNC-1** semiotics must support the transports and the authentication in the table.
+- **SYNC-2** semiotics must refuse a repository URL that contains a password or a token. Use `SEMIOTICS_REPO_TOKEN`.
+- **SYNC-3** semiotics must only read from the remote. It must never push.
+
+Use a credential that can only read one repository, for example a deploy key or a fine-grained token.
+
+### 7.2 SSH host key check
+
+| Mode | Function |
+| --- | --- |
+| `accept-new` | At the first connection, semiotics records the host key in `/data/state/known_hosts`. At each later connection, the host key must agree with the recorded key. |
+| `strict` | The host key must be in `SEMIOTICS_SSH_KNOWN_HOSTS_FILE`. |
+
+- **SYNC-4** If the host key does not agree with the recorded key, the sync must fail. semiotics must not replace the recorded key automatically.
+
+> **Note:** `accept-new` trusts the host key of the first connection. If the network between your server and the Git host is not trusted, use `strict`. To make a `known_hosts` file, run `ssh-keyscan <host>` on a trusted computer. Compare the fingerprints with the values that the Git host publishes.
+
+### 7.3 Sync procedure
+
+- **SYNC-5** For each sync, semiotics must do these steps:
+  1. If `/data/repo` does not hold a clone of `SEMIOTICS_REPO_URL`, delete `/data/repo`. Then clone only the configured branch into it.
+  2. If the clone exists, fetch the branch from the remote.
+  3. Read the commit SHA at the tip of the remote branch.
+  4. Reset the working tree to that commit. Remove all files that Git does not track.
+  5. Calculate the build key (section 14.1). If it is the same as the build key of the live build, stop. If not, start a build.
+- **SYNC-6** semiotics follows the remote branch, not the local history. A force-push to the branch must not stop the sync.
+- **SYNC-7** semiotics must not run code from the repository during a sync or a build. This includes Git hooks and Git filter drivers.
+- **SYNC-8** semiotics does not fetch Git submodules in v1. A submodule folder stays empty, and semiotics writes the warning `W-SUBMODULE`.
+- **SYNC-9** semiotics does not fetch Git LFS objects in v1. If a file is an LFS pointer, semiotics does not publish it and writes the warning `W-LFS`.
+
+### 7.4 Sync errors
+
+- **SYNC-10** If a sync fails, the live build must not change. semiotics must write the cause to the log. Examples: authentication failed, host not found, branch not found, host key changed.
+- **SYNC-11** After a failed sync, semiotics must try again after 30 s, 1 min, 2 min, and 4 min. After that, it must try again each 10 min. A new trigger or a successful sync stops this sequence.
+
+---
+
+## 8. Triggers
+
+### 8.1 Trigger types
+
+| Trigger | When |
+| --- | --- |
+| Start | One time, when the process starts. |
+| Poll | Each `SEMIOTICS_POLL_INTERVAL`. |
+| Webhook | A valid call to `POST /_semiotics/webhook`. |
+| Signal | The process gets `SIGHUP`. Example: `docker kill --signal=HUP semiotics`. |
+| Retry | After a failed sync (SYNC-11). |
+
+### 8.2 Job queue
+
+- **TRIG-1** At most one sync-and-build job runs at a time.
+- **TRIG-2** If a trigger arrives while a job runs, semiotics marks one job as pending. More triggers during the same job do not add more jobs.
+- **TRIG-3** semiotics starts a job when no new trigger arrives for `SEMIOTICS_DEBOUNCE`, or 30 s after the first trigger. The first of the two events starts the job.
+- **TRIG-4** A `SIGHUP` trigger starts a build also when the build key did not change.
+
+### 8.3 Webhook endpoint
+
+The endpoint is `POST /_semiotics/webhook`.
+
+- **HOOK-1** The endpoint is on only when `SEMIOTICS_WEBHOOK_SECRET` has a value. When the endpoint is off, it returns `404`.
+- **HOOK-2** semiotics must verify each request with one of the methods in this table. It must compare values in constant time.
+
+| Method | Header | Value | Git hosts |
+| --- | --- | --- | --- |
+| HMAC | `X-Hub-Signature-256` | `sha256=` and the hex HMAC-SHA256 of the body | GitHub and compatible hosts |
+| HMAC | `X-Hub-Signature` | `sha256=` and the hex HMAC-SHA256 of the body | Bitbucket |
+| HMAC | `X-Gitea-Signature`, `X-Forgejo-Signature` | Hex HMAC-SHA256 of the body | Gitea, Forgejo |
+| Token | `X-Gitlab-Token` | The secret | GitLab |
+| Token | `Authorization` | `Bearer ` and the secret | Scripts and other systems |
+
+- **HOOK-3** semiotics must read at most 5 MiB of the request body. A larger body gets `413`.
+- **HOOK-4** If the body is JSON with a `ref` field, and the value is not `refs/heads/<branch>`, semiotics must not add a trigger. It returns `200` with the status `ignored`.
+- **HOOK-5** If the body has no `ref` field, semiotics adds a trigger. A sync is safe to repeat.
+- **HOOK-6** semiotics must send the response before the job starts. It must not wait for the build.
+- **HOOK-7** semiotics must accept at most 30 webhook requests in each minute. More requests get `429`.
+
+| Status | Body | Cause |
+| --- | --- | --- |
+| `202` | `{"status":"queued"}` | The request is valid. semiotics added a trigger. |
+| `200` | `{"status":"ignored"}` | The request is valid, but for a different branch. |
+| `401` | `{"status":"unauthorized"}` | The signature or the token is not correct, or is not there. |
+| `404` | Empty | The webhook is off. |
+| `405` | Empty | The method is not `POST`. |
+| `413` | Empty | The body is too large. |
+| `429` | Empty | Too many requests. |
+
+---
+
+## 9. Content selection
+
+### 9.1 Files that semiotics always excludes
+
+- A file or a folder with a name that starts with `.`. Examples: `.git/`, `.obsidian/`, `.trash/`, `.github/`.
+- `semiotics.yml`.
+- The theme folder, if it is in the content root.
+- `*.canvas` and `*.excalidraw.md` files. v1 does not support them.
+- Symbolic links (SEC-2).
+- Files outside the content root.
+- Files larger than the limits in section 14.6.
+
+### 9.2 Publish rules
+
+- **PUB-1** In mode `all`, semiotics publishes a note if both conditions are true:
+  - The note is not excluded by section 9.1 or by `publish.exclude`.
+  - The frontmatter of the note does not have `publish: false`.
+- **PUB-2** In mode `opt-in`, semiotics publishes a note if both conditions are true:
+  - The note is not excluded by section 9.1 or by `publish.exclude`.
+  - The frontmatter has `publish: true`, or the path agrees with a `publish.include` pattern. `publish: false` always has priority.
+- **PUB-3** If the frontmatter of a note is not valid YAML, semiotics must not publish the note. It must write the warning `W-FRONTMATTER` with the path and the line. (Reason: the frontmatter can contain `publish: false`.)
+- **PUB-4** With `publish.attachments: referenced`, semiotics publishes an attachment only if a published note links to it or embeds it. With `all`, semiotics publishes each attachment that is not excluded.
+- **PUB-5** Content that is not published must not appear in any file of the build output. This includes pages, folder lists, tag pages, tag counts, backlinks, the search index, the feed, the sitemap, and embeds.
+- **PUB-6** Obsidian comments (`%% ... %%`) must not appear in any file of the build output. This includes HTML comments.
+
+> **CAUTION:** In mode `all`, semiotics publishes every note that you do not exclude. Exclude private folders with `publish.exclude`, or use mode `opt-in`. The safest method is to keep private notes in a different repository.
+
+### 9.3 Frontmatter properties
+
+| Property | Type | Effect |
+| --- | --- | --- |
+| `title` | Text | Page title. Default: the file name without `.md`. |
+| `aliases` | List of text | More names for wikilink resolution (section 10.3). |
+| `tags` | List of text, or text | Tags of the note, in addition to inline tags. A `#` at the start is optional. |
+| `publish` | Boolean | Publish control (section 9.2). |
+| `permalink` | Text | URL path of the note, for example `about` or `/projects/semiotics/`. It replaces the slug. |
+| `redirect_from` | List of text | Old URL paths. Each old path redirects to the note with status `301`. |
+| `description` | Text | Page description. For `<meta name="description">`, Open Graph, the feed, and search results. |
+| `image` (or `cover`) | Text | Open Graph image. An attachment path or a URL. |
+| `created` (or `date`) | Date or date-time | Creation date. Replaces the date from Git. |
+| `updated` (or `modified`) | Date or date-time | Update date. Replaces the date from Git. |
+| `cssclasses` | List of text | CSS classes on the `<article>` element, as in Obsidian. |
+| `layout` | Text | Theme template for the note. Default: `note`. |
+| `order` | Number | Position in folder lists. Lower numbers come first. |
+| `toc` | Boolean | Shows or hides the table of contents for this note. |
+| `noindex` | Boolean | `true`: tells search engines not to index the note. semiotics does not put the note in the sitemap. |
+| `feed` | Boolean | `false`: semiotics does not put the note in the feed. |
+
+- **FM-1** semiotics must give all frontmatter values to the theme in `.Page.Params` (section 13.4).
+- **FM-2** If a property has an incorrect type, semiotics ignores the property and writes the warning `W-PROPERTY`. Exception: if `publish` has an incorrect type, semiotics does not publish the note.
+- **FM-3** A date has the form `YYYY-MM-DD` or an RFC 3339 date-time. A value without a time zone uses `site.timezone`.
+
+### 9.4 Titles
+
+- The page title is the `title` property. If the note has no `title`, the page title is the file name without `.md`.
+- **TITLE-1** If the first block of the note body is a level-1 heading with the same text as the page title, semiotics must remove that heading. The comparison ignores case and spaces at the ends. (Reason: the theme shows the title. This prevents two equal headings.)
+- The title of a folder is the folder name. If the folder has a folder note (section 11.4), the title of that note is the folder title.
+
+### 9.5 Dates
+
+- **DATE-1** The `created` date is the frontmatter value. If there is no value, it is the author date of the first commit that added the file.
+- **DATE-2** The `updated` date is the frontmatter value. If there is no value, it is the author date of the last commit that changed the file.
+- **DATE-3** If the Git history is not available, the date has no value. semiotics must not use the modification time of the file. (Reason: a clone sets all modification times to the clone time.)
+
+The Git history is not available when `SEMIOTICS_GIT_DEPTH` is not `0`, or when `semiotics build` reads a folder that is not a Git working tree.
+
+In v1, semiotics does not follow renames. A renamed file gets a new `created` date. To keep the old date, set the `created` property.
+
+---
+
+## 10. Markdown and Obsidian syntax
+
+### 10.1 Base syntax
+
+- **MD-1** semiotics must render CommonMark 0.31 with these extensions: GFM tables, GFM task lists, GFM strikethrough, GFM autolinks, footnotes (`[^1]`), and inline footnotes (`^[text]`).
+- **MD-2** With `markdown.hard_line_breaks: true`, a single newline in a paragraph becomes a line break (`<br>`).
+- **MD-3** Each heading gets an `id` attribute. The `id` is the heading text after the slug steps 2 to 7 in section 11.1, in lowercase. If two headings get the same `id`, the second gets the suffix `-1`, the third gets `-2`, and so on.
+- **MD-4** A fenced code block with a language gets syntax highlight through CSS classes. semiotics must not use `style` attributes for the highlight. (Reason: a theme can then use a strict Content-Security-Policy.)
+
+### 10.2 Obsidian syntax
+
+| Syntax | Example | Output |
+| --- | --- | --- |
+| Wikilink | `[[Note]]`, `[[Note\|text]]` | Link to the note (section 10.3). |
+| Heading link | `[[Note#Heading]]`, `[[#Heading]]` | Link to the heading `id`. |
+| Block link | `[[Note#^abc123]]` | Link to `#block-abc123`. |
+| Block ID | `Text. ^abc123` at the end of a block | semiotics removes `^abc123` from the text. The block element gets `id="block-abc123"`. |
+| Note embed | `![[Note]]`, `![[Note#Heading]]`, `![[Note#^abc123]]` | The content of the note, the section, or the block (section 10.5). |
+| File embed | `![[a.png]]`, `![[a.png\|300]]`, `![[a.png\|300x200]]`, `![[a.png\|A cat\|300]]` | An image, audio, video, or PDF element (section 10.5). |
+| Callout | `> [!warning] Title` | Callout element (section 10.6). |
+| Foldable callout | `> [!faq]- Title`, `> [!faq]+ Title` | `<details>` element. `-` is closed. `+` is open. |
+| Highlight | `==text==` | `<mark>text</mark>` |
+| Comment | `%%text%%`, or a block between two `%%` lines | Removed (PUB-6). |
+| Tag | `#tag`, `#parent/child` | Link to the tag page (section 10.7). |
+| Math | `$x^2$`, `$$ ... $$` | Math markup (section 10.8). |
+| Diagram | Code block with the language `mermaid` | Diagram markup (section 10.8). |
+| Task status | `- [ ]`, `- [x]`, `- [-]`, `- [/]` | A check box that a visitor cannot change, with `data-task="<character>"`. |
+
+- **OBS-1** semiotics must render all syntax in this table.
+- **OBS-2** semiotics must not change wikilinks, tags, highlights, or comments inside code spans and code blocks.
+- **OBS-3** semiotics must obey backslash escapes, as CommonMark does. `\[\[text]]` is not a wikilink.
+- **OBS-4** In a table cell, `[[Note\|text]]` is a wikilink with the display text `text`, as in Obsidian.
+
+### 10.3 Link resolution
+
+semiotics resolves the target of wikilinks, embeds, and relative Markdown links (`[text](path.md)`) with this procedure.
+
+The inputs are:
+
+- `T`: the link target without the `#` part and without the `|` part.
+- `S`: the path of the note that contains the link.
+
+The candidate names are `T.md` and, if the last segment of `T` contains a `.`, also `T`. At each step, a note has priority over an attachment.
+
+1. If `T` is empty (for example `[[#Heading]]`), the result is `S`.
+2. For a Markdown link, decode the percent-encoding in `T`. For all links, normalize `T` to Unicode NFC.
+3. Exact path: find a published file with a path that is equal to a candidate name. The path is relative to the content root.
+4. Relative path: find a published file at the candidate name, relative to the folder of `S`.
+5. Path suffix: find the published files with a path that ends with `/` and a candidate name, or that is equal to a candidate name.
+6. Alias: find the published notes that have `T` in `aliases`. Wikilinks and embeds only.
+7. If no step finds a file, the link is unresolved (section 10.4).
+
+semiotics stops at the first step that finds a file. For a Markdown link, semiotics does step 4 before step 3.
+
+If a step finds more than one file, semiotics selects one file with these rules, in this order:
+
+1. A file in the same folder as `S`.
+2. The file with the shortest path: the fewest segments, then the fewest characters.
+3. The first path in byte order.
+
+semiotics then writes the warning `W-LINK-AMBIGUOUS`.
+
+- **LINK-1** All comparisons ignore case (Unicode simple case folding) after NFC normalization.
+- **LINK-2** A heading part `#Heading` becomes the heading `id` (MD-3). For `#A#B`, semiotics uses the last part, `B`. A block part `#^abc123` becomes `#block-abc123`. If the target has no such heading or block, the link goes to the page without the fragment, and semiotics writes the warning `W-LINK-FRAGMENT`.
+- **LINK-3** A resolved link to a note becomes `<a href="<URL>" class="internal-link">`. The display text is the text after `|`. If there is no `|`, the display text is the target as written, without `.md`. For a heading link, the display text is `Note > Heading`, as in Obsidian.
+- **LINK-4** An external link (a URL with a scheme) gets `class="external-link"` and `rel="noopener"`. semiotics does not change it in other ways.
+- **LINK-5** A link must not resolve to a file outside the content root. A `..` segment that goes above the content root gives an unresolved link.
+
+Section 19.6 has examples.
+
+### 10.4 Unresolved links
+
+- **LINK-6** A link to a note that does not exist, and a link to a note that is not published, must give the same output: `<span class="internal-link is-unresolved">display text</span>`. (Reason: a different output tells visitors that a private note exists.)
+- **LINK-7** For a link to a file that does not exist, semiotics writes the warning `W-LINK-UNRESOLVED`. For a link to a note that is not published, semiotics writes only a `debug` log line. (Reason: in mode `opt-in`, many links go to notes that are not published.)
+
+### 10.5 Embeds
+
+| Type | Extensions | Output |
+| --- | --- | --- |
+| Image | `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `bmp` | `<img loading="lazy" decoding="async">` |
+| Audio | `mp3`, `wav`, `ogg`, `m4a`, `flac`, `opus` | `<audio controls>` |
+| Video | `mp4`, `webm`, `ogv`, `mov` | `<video controls>` |
+| PDF | `pdf` | `<iframe>` with a link to the file as fallback. A `#page=N` part stays on the URL. |
+| Note | `md`, or no extension | The rendered content of the note. |
+| Other | All other extensions | A link to the file. |
+
+- **EMB-1** In a file embed, a value after `|` with the form `W` sets the width in pixels. A value with the form `WxH` sets the width and the height. A different value is the alt text of the image.
+- **EMB-2** If an image embed has no alt text, the `alt` attribute is empty.
+- **EMB-3** semiotics should read the pixel size of each raster image and write the `width` and `height` attributes. If the embed sets only the width, semiotics calculates the height from the aspect ratio. (Milestone M3.)
+- **EMB-4** A note embed becomes `<div class="embed" data-embed-src="<URL>">` with the rendered content and a link to the source note. For a heading, the content is the section from the heading to the next heading of the same or a higher level. For a block, the content is only that block.
+- **EMB-5** Links in embedded content resolve relative to the embedded note, not relative to the note that contains the embed.
+- **EMB-6** Headings in embedded content do not get an `id`. They are not in the table of contents.
+- **EMB-7** The maximum embed depth is 5. A deeper embed, or an embed cycle (A embeds B, and B embeds A), becomes a link. semiotics writes the warning `W-EMBED-LIMIT`.
+- **EMB-8** An embed of a note that is not published, or that does not exist, gives the output of LINK-6. semiotics must never embed the content of a note that is not published.
+- **EMB-9** A Markdown image `![alt](path)` with a relative path resolves with section 10.3. A Markdown image with a URL stays as it is.
+
+### 10.6 Callouts
+
+- **CALL-1** semiotics must recognize these callout types and aliases, as in Obsidian:
+
+| Type | Aliases |
+| --- | --- |
+| `note` | None |
+| `abstract` | `summary`, `tldr` |
+| `info` | None |
+| `todo` | None |
+| `tip` | `hint`, `important` |
+| `success` | `check`, `done` |
+| `question` | `help`, `faq` |
+| `warning` | `caution`, `attention` |
+| `failure` | `fail`, `missing` |
+| `danger` | `error` |
+| `bug` | None |
+| `example` | None |
+| `quote` | `cite` |
+
+- **CALL-2** `data-callout` holds the type as written, in lowercase. `data-callout-kind` holds the main type from the table. For an unknown type, `data-callout-kind` is `note`. (A custom CSS file can style custom types.)
+- **CALL-3** The title is the text after the type marker. If there is no text, the title is the type as written, with a capital first letter.
+- **CALL-4** Callouts can be in other callouts.
+
+Output for a callout:
+
+```html
+<div class="callout" data-callout="tldr" data-callout-kind="abstract">
+  <div class="callout-title">Summary</div>
+  <div class="callout-content">...</div>
+</div>
+```
+
+Output for a foldable callout that is open (`+`):
+
+```html
+<details class="callout" data-callout="faq" data-callout-kind="question" open>
+  <summary class="callout-title">Title</summary>
+  <div class="callout-content">...</div>
+</details>
+```
+
+### 10.7 Tags
+
+- A tag starts with `#`. It contains Unicode letters, digits, `_`, `-`, and `/`. It must contain at least one character that is not a digit.
+- **TAG-1** semiotics compares tags without case. The tag page shows the spelling that occurs most frequently. For equal counts, it shows the first spelling in byte order.
+- **TAG-2** The nested tag `#a/b` is the tag `a/b`. The page for `a` lists the notes with `a` and with all tags below `a`.
+- **TAG-3** An inline tag becomes `<a href="/tags/a/b/" class="tag">#a/b</a>`.
+- **TAG-4** semiotics counts a tag only on published notes. A tag that only notes that are not published use has no page.
+
+### 10.8 Math and diagrams
+
+- **MATH-1** Inline math becomes `<span class="math math-inline">\( ... \)</span>`. Block math becomes `<div class="math math-display">\[ ... \]</div>`. semiotics escapes the math text for HTML and does not process it as Markdown.
+- **MATH-2** semiotics uses the Pandoc rule for inline math. The first `$` must have a character that is not a space immediately to its right. The last `$` must have a character that is not a space immediately to its left, and no digit immediately to its right. (Reason: text such as `$5 and $10` is not math.)
+- **MERM-1** A code block with the language `mermaid` becomes `<pre class="mermaid">` with the escaped source.
+- **MERM-2** `.Page.HasMath` and `.Page.HasMermaid` tell the theme if the page contains math or diagrams. The theme loads the renderer only for these pages.
+
+The built-in theme includes KaTeX and Mermaid as local files. It loads no script from other hosts.
+
+### 10.9 Raw HTML and unsupported syntax
+
+- **HTML-1** With `markdown.raw_html: true`, semiotics copies HTML from notes to the output without change. With `false`, semiotics escapes the HTML.
+- **HTML-2** These code block languages come from Obsidian plugins: `dataview`, `dataviewjs`, `tasks`, `query`. With `unsupported_blocks: hide`, semiotics removes these blocks and writes one warning `W-UNSUPPORTED` for each note. With `code`, semiotics shows them as usual code blocks.
+- **HTML-3** An embed of a `.canvas` file or an `.excalidraw.md` file gives the output of LINK-6, and the warning `W-UNSUPPORTED`.
+
+---
+
+## 11. URLs and routes
+
+### 11.1 Slug rules
+
+- **URL-1** semiotics makes the slug of each path segment with these steps:
+  1. For a note, remove the extension `.md`.
+  2. Normalize the text to Unicode NFC.
+  3. If `urls.lowercase` is `true`, change the text to lowercase.
+  4. Replace each sequence of whitespace with one `-`.
+  5. Remove all characters except Unicode letters, Unicode digits, `-`, `_`, and `.`.
+  6. Replace each sequence of two or more `-` with one `-`. Remove `-` at the start and at the end.
+  7. If the result is empty, use `untitled`.
+
+| File | URL |
+| --- | --- |
+| `Projects/My Note.md` | `/projects/my-note/` |
+| `Projects/What's new?.md` | `/projects/whats-new/` |
+| `Assets/Photo 1.JPG` | `/assets/photo-1.jpg` |
+
+- A note URL is `/<folder slugs>/<note slug>/`.
+- An attachment URL is `/<folder slugs>/<file slug>`. The extension is in lowercase.
+- **URL-2** semiotics must percent-encode URLs (RFC 3986) in all output.
+- **URL-3** The same file path and the same configuration must always give the same URL. Only a new slug conflict (URL-5) can change a URL.
+
+### 11.2 Routes
+
+| Route | Content |
+| --- | --- |
+| `/` | Home page (section 11.5). |
+| `/<note path>/` | Note page. |
+| `/<folder path>/` | Folder page. |
+| `/<attachment path>` | Attachment. |
+| `/tags/` | List of all tags. The prefix comes from `urls.tags_path`. |
+| `/tags/<tag path>/` | Tag page. |
+| `/feed.xml` | Atom feed. |
+| `/sitemap.xml` | Sitemap. |
+| `/robots.txt` | Robots file. |
+| `/_theme/...` | Theme static files. |
+| `/_semiotics/search.json` | Search index. |
+| `/_semiotics/health` | Liveness check. |
+| `/_semiotics/ready` | Readiness check. |
+| `/_semiotics/status` | Status. Needs the admin token. |
+| `/_semiotics/webhook` | Webhook. `POST` only. |
+
+### 11.3 URL conflicts and redirects
+
+- **URL-4** These routes are reserved: `/_theme/`, `/_semiotics/`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, and the tag prefix. If a note, a folder, or an attachment gets a reserved URL, the build fails with the error `E-ROUTE`. The error names the file and the configuration key that can solve the conflict.
+- **URL-5** If two files get the same URL, the file with the first path in byte order gets the URL. The other files get the suffix `-2`, `-3`, and so on. semiotics writes the warning `W-SLUG-COLLISION`. This rule also applies to `permalink` values.
+- **URL-6** A request for a note URL or a folder URL without the `/` at the end gets a `301` redirect to the URL with `/`.
+- **URL-7** Each `redirect_from` value gets a `301` redirect to its note. The slug URL of the home note gets a `301` redirect to `/`. A redirect target is always a path in the same site.
+
+### 11.4 Folder pages
+
+- **FOLD-1** A folder page exists for each folder that contains at least one published note, directly or in a subfolder.
+- **FOLD-2** A folder note gives the content of the folder page. A folder note is `index.md` in the folder, or a note with the same name as the folder (`Projects/Projects.md`). If both exist, `index.md` has priority. The folder note has no page of its own.
+- **FOLD-3** The folder page lists the subfolders and the notes. The sort order is: the `order` property (low to high, notes without `order` come last), then the title in natural order, without case. In natural order, `2` comes before `10`.
+
+### 11.5 Home page
+
+- **HOME-1** semiotics selects the home note with these rules, in this order:
+  1. `SEMIOTICS_HOME_NOTE`. If it has no value, `home` in `semiotics.yml`.
+  2. `index.md` at the content root.
+  3. `README.md` at the content root.
+  4. `Home.md` at the content root.
+  5. If none of these exists, the home page is the folder page of the content root.
+- **HOME-2** If the home note is configured (rule 1), but it does not exist or is not published, the build fails with the error `E-HOME`.
+- **HOME-3** The home page uses the theme template `home`. If the theme has no `home` template, it uses `note`.
+
+---
+
+## 12. Generated pages and files
+
+### 12.1 Note page
+
+The theme gets the data in section 13.4 for each note page.
+
+- **PAGE-1** Backlinks are the published notes that link to the note or embed it. Each note occurs one time. A note is not in its own backlinks. The sort order is by title.
+- **PAGE-2** The table of contents holds all headings of the note body, with the level, the text, and the `id`. The theme selects the levels to show.
+- **PAGE-3** Breadcrumbs go from the home page, through each folder, to the page.
+- **PAGE-4** semiotics calculates the word count and the reading time at 200 words per minute.
+
+### 12.2 Tag pages
+
+- **TAGP-1** `/tags/` lists all tags with the number of notes for each tag. The sort order is by name.
+- **TAGP-2** `/tags/<tag>/` lists the notes with the tag (TAG-2). The sort order is by `updated` date (newest first), then by title.
+
+### 12.3 Feed
+
+- **FEED-1** `/feed.xml` is an Atom 1.0 feed. It contains at most `feed.limit` published notes that agree with `feed.include` and do not have `feed: false`.
+- **FEED-2** The sort order is by the `feed.sort` date, newest first. A note without that date is not in the feed.
+- **FEED-3** Each entry has: `id` (the permalink), `title`, `updated`, `published` (the `created` date), and `link`.
+- **FEED-4** With `feed.content: summary`, the entry has a `summary`. The summary is the `description` property. If there is no `description`, it is the first paragraph as plain text, at most 300 characters. With `full`, the entry has the full HTML `content`.
+- **FEED-5** All URLs in the feed are absolute.
+
+### 12.4 Sitemap and robots file
+
+- **SEO-1** `/sitemap.xml` lists all note pages, folder pages, and tag pages, except notes with `noindex: true`. Each URL has `lastmod` from the `updated` date.
+- **SEO-2** `/robots.txt` contains `User-agent: *`, then `Allow: /` (or `Disallow: /` with `site.indexing: false`), then `Sitemap: <absolute URL of the sitemap>`.
+- **SEO-3** With `site.indexing: false`, or `noindex: true` on a note, `.Page.NoIndex` is `true`. The theme then writes `<meta name="robots" content="noindex">`.
+
+### 12.5 Search index
+
+- **SRCH-1** With `features.search: true`, semiotics writes `/_semiotics/search.json`. It has one entry for each published note: URL, title, aliases, tags, headings, and the plain text of the body. The text is at most 10,000 characters. It does not include embedded content.
+- **SRCH-2** Search runs in the browser. The server has no search endpoint.
+- **SRCH-3** The built-in theme loads the index only when the visitor uses the search box for the first time.
+
+### 12.6 Page not found
+
+- **NF-1** semiotics renders the theme template `404` to `404.html` in the build output. A request for an unknown URL gets this page with the status `404`.
+
+---
+
+## 13. Themes
+
+### 13.1 Theme location
+
+- **THM-1** `SEMIOTICS_THEME_PATH` or `theme.path` sets the theme folder. A relative path is in the repository, at the commit of the build. An absolute path is a container path. If neither has a value, semiotics uses the built-in theme.
+- **THM-2** A theme overrides the built-in theme file by file. If a theme does not have a template or a static file, semiotics uses the file from the built-in theme. A small theme can thus change one CSS file only.
+- **THM-3** If the theme path does not exist, the build fails with the error `E-THEME`.
+
+### 13.2 Theme folder layout
+
+```text
+my-theme/
+├── theme.yml               Theme metadata. Optional.
+├── templates/
+│   ├── base.html           Page frame: <html>, <head>, header, footer.
+│   ├── note.html           Note page.
+│   ├── home.html           Home page. Optional: note.html is the fallback.
+│   ├── folder.html         Folder page.
+│   ├── tag.html            One tag.
+│   ├── tags.html           All tags.
+│   ├── 404.html            Page not found.
+│   └── partials/           Shared parts, for example nav.html.
+└── static/                 Files that semiotics copies to /_theme/.
+    ├── css/
+    ├── js/
+    └── fonts/
+```
+
+Example `theme.yml`:
+
+```yaml
+name: my-theme
+version: 1.0.0
+semiotics: ">=1.0.0 <2.0.0"     # Compatible semiotics versions.
+csp: "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'"
+params:                          # Defaults for .Site.Params.
+  accent: "#5b6cff"
+```
+
+- **THM-4** If the semiotics version is not in the `semiotics` range of `theme.yml`, the build fails with the error `E-THEME`.
+
+### 13.3 Template language
+
+- **THM-5** Templates use the Go `html/template` syntax (decision D1). This syntax escapes values for the HTML context. A template cannot read files, run commands, or use the network.
+- **THM-6** Each page template defines the block `main`. `base.html` includes it with `{{ template "main" . }}`. `base.html` can define more blocks with default content, for example `{{ block "head" . }}{{ end }}`.
+- **THM-7** All files in `templates/partials/` are available to all templates. Example: `{{ template "partials/nav.html" . }}`.
+
+### 13.4 Template data
+
+The root value of each template has two fields: `.Site` and `.Page`.
+
+**`.Site`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `Title` | string | `site.title`. If it is empty, the domain. |
+| `Description` | string | `site.description`. |
+| `Language` | string | `site.language`. |
+| `Author` | string | `site.author`. |
+| `BaseURL` | string | `<scheme>://<domain>` |
+| `Home` | Page | Home page. |
+| `Root` | Folder | Folder tree of the content root. |
+| `Tags` | []Tag | All tags, sorted by name. |
+| `Recent` | []Page | The 10 notes with the newest `updated` date. |
+| `Params` | map | `theme.yml` params, with `theme.params` values over them. |
+| `Features` | map of bool | Values of `features`. |
+| `CustomCSS` | string | URL of the custom CSS file, or empty. |
+| `Build` | Build | `.ID`, `.Commit` (full SHA), `.Time`, `.Version` (semiotics version). |
+
+**`.Page`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `Kind` | string | `home`, `note`, `folder`, `tag`, `tags`, or `404`. |
+| `Title` | string | Page title. |
+| `URL` | string | Path, for example `/projects/my-note/`. |
+| `Permalink` | string | Absolute URL. |
+| `Description` | string | `description` property. |
+| `Content` | HTML | Rendered body. |
+| `TOC` | []Heading | Each item has `.Level`, `.Text`, and `.ID`. |
+| `Tags` | []Tag | Tags of the note. |
+| `Backlinks` | []Page | Refer to PAGE-1. |
+| `Created`, `Updated` | Time | The zero value if not known. Use `.IsZero`. |
+| `Folder` | Folder | For a folder page: the folder. For a note: the folder that contains it. |
+| `Tag` | Tag | For a tag page: the tag. Else empty. |
+| `Breadcrumbs` | []Link | Each item has `.Title` and `.URL`. |
+| `SourcePath` | string | Repository path of the note. |
+| `CSSClasses` | []string | `cssclasses` property. |
+| `Image` | string | Absolute URL of the Open Graph image, or empty. |
+| `NoIndex` | bool | Refer to SEO-3. |
+| `HasMath`, `HasMermaid` | bool | Refer to MERM-2. |
+| `WordCount`, `ReadingMinutes` | int | Refer to PAGE-4. |
+| `Params` | map | All frontmatter values. |
+
+**`Folder`**: `.Title`, `.URL`, `.Path`, `.Notes` ([]Page, sorted by FOLD-3), `.Folders` ([]Folder, sorted), `.Index` (the folder note Page, or nil), `.Parent`.
+
+**`Tag`**: `.Name` (full name, for example `a/b`), `.Title` (spelling for display), `.URL`, `.Pages` ([]Page, with notes of tags below this tag), `.Children` ([]Tag), `.Count`.
+
+- **THM-8** The template data and the template functions are a public interface. A change that removes or renames a field or a function needs a new major version of semiotics (section 18.3).
+
+### 13.5 Template functions
+
+| Function | Result |
+| --- | --- |
+| `asset "css/main.css"` | URL of a theme static file, with the content hash (THM-9). |
+| `absURL "/a/"` | Absolute URL. |
+| `date "2 January 2006" t` | Formatted time, in `site.timezone`. Uses the Go layout syntax. |
+| `iso8601 t` | RFC 3339 text. |
+| `json v` | JSON text. |
+| `default fallback v` | `v`, or `fallback` if `v` is empty. |
+| `first n list` | The first `n` items. |
+| `sortBy "Field" list` | The list, sorted by the field. |
+| `reverse list` | The list in the opposite order. |
+| `pageByPath "Projects/A.md"` | The page of the note, or nil if the note is not published. |
+| `plainify html` | Text without HTML tags. |
+| `truncate n text` | Text with at most `n` characters. |
+
+### 13.6 Static files
+
+- **THM-9** semiotics copies `static/` to `/_theme/` and adds a content hash to each file name. Example: `css/main.css` becomes `/_theme/css/main.3f9a1c2e.css`. The `asset` function gives the URL with the hash.
+- **THM-10** semiotics changes relative `url(...)` references in CSS files to the file names with the hash.
+- **THM-11** semiotics copies the `theme.custom_css` file to `/_theme/custom.<hash>.css`. `.Site.CustomCSS` gives its URL.
+
+### 13.7 Built-in theme
+
+- **DEF-1** The layout works from 320 px to 2560 px wide.
+- **DEF-2** The theme has a light and a dark color scheme. The default follows `prefers-color-scheme`. A control lets the visitor change the scheme. The browser keeps the choice in `localStorage`.
+- **DEF-3** The theme obeys WCAG 2.2 level AA. All controls work with a keyboard. The page has a "Skip to content" link and the landmarks `header`, `nav`, `main`, and `footer`.
+- **DEF-4** Pages are readable when JavaScript is off. Search, the color scheme control, math, and diagrams need JavaScript.
+- **DEF-5** The theme sends no requests to other hosts. Fonts, scripts, and styles are local files.
+- **DEF-6** For a note with only text, one page load transfers at most 100 KB of HTML, CSS, and JavaScript after compression.
+- **DEF-7** A note page has these parts:
+  - A header with the site title and the search box.
+  - Side navigation with the folder tree.
+  - The note content.
+  - A table of contents, on wide screens.
+  - Tags, backlinks, and dates.
+  - A footer.
+- **DEF-8** The theme has styles for all callout types, tags, task states, highlights, code highlight, tables, footnotes, and embeds.
+- **DEF-9** The theme has a print style sheet. Printed pages show the content at full width, without navigation.
+- **DEF-10** The theme writes the canonical link, the Open Graph tags, and the feed link in `<head>`.
+
+### 13.8 Theme errors
+
+- **THM-12** A template parse error or a template run error fails the build with the error `E-THEME`. The error gives the template file, the line, and the page that semiotics rendered at that time.
+
+---
+
+## 14. Build
+
+### 14.1 Build key
+
+The build key is a hash of these items:
+
+- The commit SHA.
+- The hash of all theme files, if the theme is outside the repository.
+- The configuration values from environment variables that change the output.
+- The semiotics version.
+
+- **BLD-1** semiotics must start a build only if the build key changed, or if there is no live build. `SIGHUP` is an exception (TRIG-4).
+
+The poll timer thus also finds changes in a theme on a mounted volume.
+
+### 14.2 Build steps
+
+1. Make a temporary folder `/data/builds/.tmp-<build-id>/`.
+2. Read `semiotics.yml`.
+3. List the files in the content root. Apply the exclusions (section 9.1 and `publish.exclude`).
+4. Read the frontmatter of each note. Apply the publish rules (section 9.2).
+5. Make the link index: paths, names, aliases, heading IDs, and block IDs.
+6. Read the dates from the Git history (section 9.5).
+7. Render the body of each published note to HTML. Resolve all links and embeds.
+8. Calculate backlinks, tags, and the folder tree.
+9. Load the theme. Render all pages.
+10. Copy the published attachments and the theme static files.
+11. Write the feed, the sitemap, the robots file, the search index, the redirect table, and the 404 page.
+12. For each text file larger than 1 KiB, write a gzip copy and a Brotli copy.
+13. Write `manifest.json`.
+14. Rename the temporary folder to `/data/builds/<build-id>/`.
+15. Make the new build output live (section 14.4).
+16. Delete the oldest build outputs. Keep `SEMIOTICS_BUILD_RETENTION` build outputs.
+
+Steps 7 and 9 can run in parallel for different notes.
+
+### 14.3 Build output layout
+
+```text
+/data/builds/<build-id>/
+├── manifest.json     Build ID, build key, commit, time, counts, warnings, redirect table.
+└── site/             Files that the HTTP server serves.
+```
+
+- **BLD-2** The HTTP server serves only files in `site/`. `manifest.json` can contain paths of notes that are not published, so it is never served.
+
+### 14.4 Live build switch
+
+- **BLD-3** The switch to a new live build is atomic. A request uses one build output from start to end. A request never gets a file from a build that is not complete.
+- **BLD-4** semiotics replaces `/data/builds/current` with an atomic rename of a new symbolic link. At start, semiotics serves `current` if it exists and its `manifest.json` is valid.
+- **BLD-5** When a new build becomes live, semiotics must keep the previous build output for at least 60 s.
+- **BLD-6** If a file in `/_theme/` is not in the live build, semiotics looks for it in the other build outputs that it keeps. (Reason: a page from the previous build can still ask for the previous CSS file.)
+
+### 14.5 Errors and warnings
+
+An error stops the build. The live build does not change. A warning does not stop the build.
+
+| Code | Level | Cause |
+| --- | --- | --- |
+| `E-CONFIG` | Error | `semiotics.yml` is not valid (CFG-4). |
+| `E-THEME` | Error | The theme path does not exist, the theme version is not compatible, or a template has an error. |
+| `E-HOME` | Error | The configured home note does not exist or is not published (HOME-2). |
+| `E-ROUTE` | Error | A file has a reserved URL (URL-4). |
+| `E-CONTENT-ROOT` | Error | The content root does not exist. |
+| `E-IO` | Error | A file system error, for example a full disk. |
+| `W-LINK-UNRESOLVED` | Warning | A link goes to a file that does not exist. |
+| `W-LINK-AMBIGUOUS` | Warning | A link agrees with more than one file. |
+| `W-LINK-FRAGMENT` | Warning | The heading or the block of a link does not exist. |
+| `W-FRONTMATTER` | Warning | The frontmatter is not valid YAML. The note is not published. |
+| `W-PROPERTY` | Warning | A property has an incorrect type. |
+| `W-SLUG-COLLISION` | Warning | Two files have the same URL. |
+| `W-EMBED-LIMIT` | Warning | An embed is too deep, or is in a cycle. |
+| `W-UNSUPPORTED` | Warning | Unsupported block or embed. |
+| `W-LFS` | Warning | A file is a Git LFS pointer. |
+| `W-SUBMODULE` | Warning | The repository has a submodule. |
+| `W-FILE-SIZE` | Warning | A file is larger than the limit. |
+| `W-SYMLINK` | Warning | semiotics skipped a symbolic link. |
+| `W-CONFIG-KEY` | Warning | `semiotics.yml` has an unknown key. |
+
+- **BLD-7** With `SEMIOTICS_STRICT=true`, a warning fails the build.
+- **BLD-8** Each error and each warning has a code, the repository path, the line number if known, and a message.
+- **BLD-9** If a build fails, semiotics deletes its temporary folder. At start, semiotics deletes all `.tmp-*` folders.
+
+### 14.6 Limits
+
+| Item | Limit |
+| --- | --- |
+| Size of one note | 5 MiB |
+| Size of one attachment | 100 MiB |
+| Size of one frontmatter block | 64 KiB |
+| Embed depth | 5 |
+| YAML alias expansion | Limited, to stop "billion laughs" input |
+
+A file that is larger than its limit is not published. semiotics writes the warning `W-FILE-SIZE`.
+
+---
+
+## 15. HTTP server
+
+### 15.1 Listen and TLS
+
+- **HTTP-1** semiotics listens for HTTP on port `SEMIOTICS_PORT` on all IPv4 and IPv6 addresses of the container.
+- **HTTP-2** semiotics makes all absolute URLs from `SEMIOTICS_SITE_SCHEME` and `SEMIOTICS_DOMAIN`, not from request headers. It thus works behind a reverse proxy without special configuration.
+
+| TLS mode | Function |
+| --- | --- |
+| `off` (default) | semiotics serves only HTTP. Put a reverse proxy in front of it for TLS, for example Caddy, Traefik, or nginx. |
+| `acme` (milestone M3) | semiotics gets a certificate for `SEMIOTICS_DOMAIN` from Let's Encrypt. It serves HTTPS on port 8443 and HTTP on port 8080. HTTP requests get a `308` redirect to HTTPS, except ACME challenges. Map host port 80 to 8080 and host port 443 to 8443. |
+
+### 15.2 Requests
+
+- **HTTP-3** `GET` and `HEAD` are the methods for content. `POST` is the method for the webhook only. Other methods get `405`.
+- **HTTP-4** semiotics cleans the request path. A path with a `..` segment or a NUL byte gets `400`. semiotics never shows a folder list.
+- **HTTP-5** semiotics supports range requests (`Range` header) for attachments. Visitors can then seek in audio and video.
+- **HTTP-6** If the client accepts `br` or `gzip`, and a compressed copy exists, semiotics sends the compressed copy. `br` has priority. The response has `Content-Encoding` and `Vary: Accept-Encoding`.
+- **HTTP-7** Each file response has an `ETag` from the content hash. semiotics answers conditional requests with `304`.
+- **HTTP-8** If there is no live build, content routes get `503` with a short HTML page and `Retry-After: 10`.
+
+### 15.3 Response headers
+
+| Resource | `Cache-Control` |
+| --- | --- |
+| HTML pages, feed, sitemap, robots file, search index | `no-cache` |
+| Files in `/_theme/` | `public, max-age=31536000, immutable` |
+| Attachments | `public, max-age=3600` |
+| `/_semiotics/health`, `ready`, `status`, `webhook` | `no-store` |
+
+| Header | Value |
+| --- | --- |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `X-Frame-Options` | `SAMEORIGIN` |
+| `Content-Security-Policy` | `SEMIOTICS_CSP`. If it has no value, the `csp` value of the theme. |
+| `Strict-Transport-Security` | `max-age=31536000`. Only in TLS mode `acme`. |
+
+- **HTTP-9** SVG attachments also get `Content-Security-Policy: script-src 'none'`. (Reason: an SVG file can contain scripts.)
+
+The CSP of the built-in theme is:
+
+```text
+default-src 'self'; img-src 'self' data: https:; media-src 'self' https:;
+style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self' https:;
+object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+```
+
+KaTeX and Mermaid need `'unsafe-inline'` in `style-src`. If your notes contain inline `<script>` elements, change `SEMIOTICS_CSP`.
+
+### 15.4 System endpoints
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /_semiotics/health` | `200` with the text `ok` while the process runs. |
+| `GET /_semiotics/ready` | `200` if there is a live build. `503` if not. |
+| `GET /_semiotics/status` | `200` with JSON if the request has `Authorization: Bearer <SEMIOTICS_ADMIN_TOKEN>`. `401` for a wrong token. `404` if the admin token is not set. |
+
+- **STAT-1** semiotics must compare the admin token in constant time.
+
+Example status response:
+
+```json
+{
+  "version": "1.0.0",
+  "state": "idle",
+  "pending": false,
+  "live_build": {
+    "id": "20261219T212200Z-3f9a1c2e7b40",
+    "commit": "3f9a1c2e7b40d1e5a9c08f7b6e2d4c1a0b9e8f7d",
+    "time": "2026-12-19T21:22:00Z",
+    "notes": 412,
+    "attachments": 96,
+    "warnings": 3
+  },
+  "last_sync": { "time": "2026-12-19T21:21:58Z", "result": "ok" },
+  "last_build": {
+    "time": "2026-12-19T21:22:00Z",
+    "result": "ok",
+    "errors": [],
+    "warnings": [
+      { "code": "W-LINK-UNRESOLVED", "path": "Projects/Ideas.md", "line": 14, "message": "no file for [[Roadmap]]" }
+    ]
+  }
+}
+```
+
+---
+
+## 16. Operations
+
+### 16.1 Container image
+
+- **OPS-1** The image is `ghcr.io/loganrf/semiotics` (decision D10). The tags are `X.Y.Z`, `X.Y`, `X`, and `latest`. The platforms are `linux/amd64` and `linux/arm64`.
+- **OPS-2** The process runs as the user ID 65532 and the group ID 65532. It does not run as root.
+- **OPS-3** The container must work with a read-only root file system (`--read-only`), with writable `/data` and `/tmp`, and without Linux capabilities (`--cap-drop ALL`).
+- **OPS-4** The image should not contain a shell or a package manager.
+- **OPS-5** The image has `EXPOSE 8080` and a `HEALTHCHECK` that runs `semiotics healthcheck`.
+- **OPS-6** semiotics sends no telemetry. It connects only to the Git host and, in TLS mode `acme`, to the ACME server.
+
+The user ID 65532 must be able to write to `/data`. A new named Docker volume gets the correct owner from the image. For a bind mount, run `sudo chown -R 65532:65532 <host folder>`. The SSH key file must also be readable by user ID 65532.
+
+### 16.2 Signals
+
+| Signal | Function |
+| --- | --- |
+| `SIGTERM`, `SIGINT` | Stop with no data loss. semiotics stops new connections, completes open requests for at most 10 s, stops the current job, and exits with code 0. |
+| `SIGHUP` | Start a sync and a build (TRIG-4). |
+
+### 16.3 Volume and restart behavior
+
+- **OPS-7** At start, if `/data/builds/current` is valid, semiotics serves it at once. It then does the start trigger. A Git host that is not available does not stop the site.
+
+### 16.4 Logs
+
+- **LOG-1** semiotics writes logs to standard output, with one event on each line.
+- **LOG-2** Each line has these items:
+  - The time (RFC 3339, UTC).
+  - The level.
+  - The component: `config`, `sync`, `build`, `http`, or `webhook`.
+  - A message.
+  - Event fields, for example `build_id`, `commit`, `duration_ms`, `path`, and `code`.
+- **LOG-3** semiotics writes a line at the start and at the end of each sync and each build. The line at the end gives the result and the duration. semiotics writes one line for each warning.
+- **LOG-4** semiotics removes credentials from URLs before it writes them to the log.
+- **LOG-5** With `SEMIOTICS_ACCESS_LOG=true`, semiotics writes one line for each request: method, path, status, bytes, duration, and client address.
+
+Text format example:
+
+```text
+2026-12-19T21:22:00Z INFO build complete build_id=20261219T212200Z-3f9a1c2e7b40 notes=412 warnings=3 duration_ms=4210
+2026-12-19T21:22:00Z WARN build W-LINK-UNRESOLVED path=Projects/Ideas.md line=14 msg="no file for [[Roadmap]]"
+```
+
+### 16.5 Command-line interface
+
+| Command | Function |
+| --- | --- |
+| `semiotics serve` | Default command of the image. Runs the full service. |
+| `semiotics build --source <dir> --out <dir> [--domain <d>] [--strict]` | Makes one build from a local folder. No Git remote, no server. Writes `site/` and `manifest.json` into `--out`. |
+| `semiotics check --source <dir> [--strict]` | Does a build without output files. Writes all warnings and errors. |
+| `semiotics preview --source <dir> [--port <p>]` | Serves a local folder. Makes a new build when a file changes. (Milestone M3.) |
+| `semiotics healthcheck` | Exits with 0 if `/_semiotics/health` returns `200`. |
+| `semiotics version` | Writes the version. |
+
+`build`, `check`, and `preview` read `semiotics.yml` from the source folder, and the environment variables. The default for `--domain` is `localhost`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success. |
+| 1 | Build errors, or warnings with `--strict`. |
+| 2 | Configuration error or usage error. |
+
+To check notes in CI before a merge, use `semiotics check` (section 19.7).
+
+---
+
+## 17. Security
+
+### 17.1 Trust model
+
+| Actor | Trust |
+| --- | --- |
+| Owner, and each person with push access to the repository | Trusted. Notes can contain HTML and scripts. |
+| Theme author | Trusted. Templates control all HTML output. |
+| Git host | Trusted for content, after the host key check or the TLS check. |
+| Webhook caller | Not trusted until semiotics verifies the request. |
+| Visitor | Not trusted. |
+| Network | Not trusted. |
+
+Give push access to the repository only to people that you trust with the site.
+
+### 17.2 Requirements
+
+- **SEC-1** The HTTP server must serve only the build output (`site/`) and the endpoints in section 11.2. It must never serve the working tree, `/data/state`, `manifest.json`, or secrets.
+- **SEC-2** semiotics must not follow symbolic links in the repository. It skips them and writes the warning `W-SYMLINK`. (Reason: a symbolic link can point to a container file, for example a secret.)
+- **SEC-3** A link, an embed, a `permalink`, or a relative theme path must not resolve to a location outside its root (LINK-5). For the theme, the root is the repository.
+- **SEC-4** No code from the repository runs during a sync or a build (SYNC-7). Templates cannot read files, run commands, or use the network (THM-5).
+- **SEC-5** The webhook obeys HOOK-1 to HOOK-7.
+- **SEC-6** Secrets obey CFG-2 and LOG-4.
+- **SEC-7** The YAML parser must limit alias expansion and document size (section 14.6).
+- **SEC-8** Private content obeys PUB-5, PUB-6, LINK-6, EMB-8, TAG-4, and BLD-2.
+- **SEC-9** The process obeys OPS-2 and OPS-3.
+- **SEC-10** Release images should have a Sigstore signature and an SBOM. (Milestone M3.)
+
+---
+
+## 18. Non-functional requirements
+
+### 18.1 Performance
+
+The reference host has 2 vCPU, 2 GB RAM, and an SSD.
+
+| Measure | Target |
+| --- | --- |
+| Build of 1,000 notes and 500 images (500 MB total), after the first clone | 10 s or less |
+| Build of 10,000 notes | 60 s or less |
+| Peak memory for 10,000 notes | 1 GiB or less |
+| Memory when idle | 50 MiB or less |
+| Time from push to live, with a webhook, 1,000 notes | 20 s or less |
+| Response time for a page on a local network, 95th percentile | 5 ms or less |
+| Time from start to ready, with a valid `/data/builds/current` | 2 s or less |
+| Compressed image size | 60 MB or less |
+
+### 18.2 Compatibility
+
+- Obsidian syntax: Obsidian Flavored Markdown, as the Obsidian Help documents it for Obsidian 1.x.
+- Git hosts: each host that supports Git over SSH or HTTPS (smart protocol).
+- Browsers for the built-in theme: the current and the previous major version of Chrome, Edge, Firefox, and Safari.
+- Container runtimes: Docker Engine 20.10 or later, Podman 4 or later.
+
+### 18.3 Version numbers
+
+semiotics uses Semantic Versioning 2.0.0. The public interface is:
+
+- The environment variables.
+- The `semiotics.yml` keys.
+- The URL rules (section 11).
+- The template data and the template functions.
+- The command-line interface.
+
+A change that is not compatible with one of these items needs a new major version. A change to the URL rules breaks links, so it is not compatible.
+
+---
+
+## 19. Examples
+
+### 19.1 Docker run, SSH, behind a reverse proxy
+
+```sh
+docker run -d --name semiotics --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 \
+  -v semiotics-data:/data \
+  -v /srv/semiotics/deploy_key:/run/secrets/semiotics_ssh_key:ro \
+  -v /srv/semiotics/webhook_secret:/run/secrets/webhook_secret:ro \
+  -e SEMIOTICS_DOMAIN=notes.example.com \
+  -e SEMIOTICS_REPO_URL=git@github.com:example/notes.git \
+  -e SEMIOTICS_HOME_NOTE=Home.md \
+  -e SEMIOTICS_WEBHOOK_SECRET_FILE=/run/secrets/webhook_secret \
+  ghcr.io/loganrf/semiotics:1
+```
+
+### 19.2 Docker Compose with Caddy for TLS
+
+`compose.yaml`:
+
+```yaml
+services:
+  semiotics:
+    image: ghcr.io/loganrf/semiotics:1
+    restart: unless-stopped
+    environment:
+      SEMIOTICS_DOMAIN: notes.example.com
+      SEMIOTICS_REPO_URL: git@github.com:example/notes.git
+      SEMIOTICS_HOME_NOTE: Home.md
+      SEMIOTICS_THEME_PATH: _theme
+      SEMIOTICS_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
+    secrets:
+      - semiotics_ssh_key
+      - webhook_secret
+    volumes:
+      - semiotics-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+secrets:
+  semiotics_ssh_key:
+    file: ./secrets/deploy_key
+  webhook_secret:
+    file: ./secrets/webhook_secret
+
+volumes:
+  semiotics-data:
+  caddy-data:
+```
+
+`Caddyfile`:
+
+```text
+notes.example.com {
+    reverse_proxy semiotics:8080
+}
+```
+
+### 19.3 Make a deploy key and a webhook on GitHub
+
+1. Make a key pair:
+   `ssh-keygen -t ed25519 -N "" -C semiotics -f ./secrets/deploy_key`
+2. Make a webhook secret:
+   `openssl rand -hex 32 > ./secrets/webhook_secret`
+3. Give the container user read access to the secrets:
+   `sudo chown 65532:65532 ./secrets/deploy_key ./secrets/webhook_secret`
+4. In the GitHub repository, open **Settings > Deploy keys > Add deploy key**.
+5. Paste the content of `deploy_key.pub`. Do not select **Allow write access**. Save the key.
+6. Open **Settings > Webhooks > Add webhook**.
+7. Set **Payload URL** to `https://notes.example.com/_semiotics/webhook`.
+8. Set **Content type** to `application/json`.
+9. Paste the webhook secret into **Secret**.
+10. Select **Just the push event**. Click **Add webhook**.
+11. Make sure that GitHub shows a successful first delivery.
+
+### 19.4 `semiotics.yml` for a vault with private folders
+
+```yaml
+home: Home.md
+
+site:
+  title: Field notes
+  description: Notes on systems, tools, and reading.
+  timezone: America/Los_Angeles
+
+theme:
+  custom_css: publish.css
+
+publish:
+  mode: all
+  exclude:
+    - Private/
+    - Journal/
+    - Templates/
+```
+
+### 19.5 Theme templates
+
+`templates/base.html`:
+
+```html
+<!DOCTYPE html>
+<html lang="{{ .Site.Language }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Page.Title }} · {{ .Site.Title }}</title>
+  <link rel="canonical" href="{{ .Page.Permalink }}">
+  <link rel="alternate" type="application/atom+xml" href="{{ absURL "/feed.xml" }}">
+  <link rel="stylesheet" href="{{ asset "css/main.css" }}">
+  {{ with .Site.CustomCSS }}<link rel="stylesheet" href="{{ . }}">{{ end }}
+  {{ if .Page.NoIndex }}<meta name="robots" content="noindex">{{ end }}
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  {{ template "partials/header.html" . }}
+  <main id="main">{{ template "main" . }}</main>
+</body>
+</html>
+```
+
+`templates/note.html`:
+
+```html
+{{ define "main" }}
+<article class="note {{ range .Page.CSSClasses }}{{ . }} {{ end }}">
+  <h1>{{ .Page.Title }}</h1>
+  {{ if not .Page.Updated.IsZero }}
+  <p class="meta">Updated
+    <time datetime="{{ iso8601 .Page.Updated }}">{{ date "2 January 2006" .Page.Updated }}</time>
+  </p>
+  {{ end }}
+  {{ .Page.Content }}
+  {{ with .Page.Backlinks }}
+  <section class="backlinks">
+    <h2>Links to this page</h2>
+    <ul>{{ range . }}<li><a href="{{ .URL }}">{{ .Title }}</a></li>{{ end }}</ul>
+  </section>
+  {{ end }}
+</article>
+{{ end }}
+```
+
+### 19.6 Link resolution
+
+Repository:
+
+```text
+Home.md                  (home note)
+Projects/semiotics.md
+Projects/Ideas.md
+Archive/Ideas.md         (frontmatter: aliases: [Old ideas])
+Assets/diagram.png
+```
+
+Links in `Projects/semiotics.md`:
+
+| Link | Result | Reason |
+| --- | --- | --- |
+| `[[Ideas]]` | `/projects/ideas/` | Relative path (step 4). |
+| `[[Archive/Ideas]]` | `/archive/ideas/` | Exact path (step 3). |
+| `[[Home#Start here]]` | `/#start-here` | Exact path (step 3). `Home.md` is the home note. |
+| `![[diagram.png]]` | `<img src="/assets/diagram.png">` | Path suffix (step 5). |
+| `[[Old ideas]]` | `/archive/ideas/` | Alias (step 6). |
+| `[[Roadmap]]` | `<span class="internal-link is-unresolved">Roadmap</span>` | No file (step 7). Warning `W-LINK-UNRESOLVED`. |
+| `[text](../Home.md)` | `/` | Markdown link, relative path (step 4). |
+
+Link in `Home.md`:
+
+| Link | Result | Reason |
+| --- | --- | --- |
+| `[[Ideas]]` | `/archive/ideas/` | Step 5 finds two files. No file is in the root folder. Both paths have two segments. `Archive/Ideas.md` has fewer characters. Warning `W-LINK-AMBIGUOUS`. |
+
+### 19.7 Check notes in CI (GitHub Actions)
+
+```yaml
+name: check-notes
+on: [pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: >
+          docker run --rm -v "$PWD:/src:ro"
+          ghcr.io/loganrf/semiotics:1 check --source /src --strict
+```
+
+---
+
+## 20. Acceptance tests
+
+| ID | Requirements | Test | Pass condition |
+| --- | --- | --- | --- |
+| AT-01 | SYNC-5, HOME-1 | Start with an empty `/data`, a valid configuration, and a repository with 100 notes. | `/_semiotics/ready` returns `200` in 60 s or less. `/` shows the home note. |
+| AT-02 | HOOK-2, G2 | Configure the webhook. Push a commit that changes one note. | The new text is at the URL of the note 20 s or less after the push. |
+| AT-03 | Section 8.1 | Turn the webhook off. Set the poll interval to `1m`. Push a change. | The change is live in less than 1 min plus the build time. |
+| AT-04 | G5, THM-12 | Push a template with a syntax error. | The previous content stays live. The status shows `E-THEME` with the file and the line. |
+| AT-05 | PUB-1 to PUB-6, LINK-6, EMB-8, TAG-4 | Build the privacy test repository (refer to the list after this table). | `grep -r PRIVATE-7F3A site/` finds nothing. The private tag has no page. |
+| AT-06 | Section 10.3 | Use the repository in section 19.6. | Each link gives the result in the tables of section 19.6. |
+| AT-07 | HOOK-1 to HOOK-4 | Send a webhook with a wrong signature, with a correct signature, and for a different branch. | `401` and no sync. `202` and a sync. `200` with `ignored` and no sync. |
+| AT-08 | OPS-7 | Restart the container with the volume. Make the Git host unreachable. | The site serves the last build in 2 s or less. `ready` returns `200`. |
+| AT-09 | SYNC-6 | Force-push a different history to the branch. | The site shows the content of the new tip. |
+| AT-10 | LINK-6 | Delete a note and push. | The URL of the note returns `404`. Links to the note become unresolved spans. |
+| AT-11 | OPS-2, OPS-3 | Run the container with `--read-only --cap-drop ALL --user 65532`. | AT-01 passes. |
+| AT-12 | CFG-3 | Mount an SSH key with mode `0444` and owner `root`. | The clone is successful. |
+| AT-13 | URL-5 | Add `A B.md` and `a-b.md`. | The URLs are `/a-b/` and `/a-b-2/`, in each build. The log has `W-SLUG-COLLISION`. |
+| AT-14 | Section 16.5 | Run `check` on a valid folder, on a folder with an unresolved link and `--strict`, and with an unknown option. | Exit codes 0, 1, and 2. |
+| AT-15 | BLD-3, BLD-6 | Send 50 requests each second during 20 builds. | No `5xx` responses. No incomplete responses. Each theme file that an HTML page uses returns `200`. |
+| AT-16 | SEC-2 | Add the symbolic link `secret.md` that points to `/run/secrets/semiotics_ssh_key`. | The key is not in the build output. The log has `W-SYMLINK`. |
+| AT-17 | OBS-1 to OBS-4 | Render one note for each row of the table in section 10.2. | The HTML is equal to the reference files. |
+| AT-18 | DEF-3 | Run axe-core on the built-in theme with the test notes. | No WCAG 2.2 AA violations. |
+| AT-19 | Section 18.1 | Run the performance tests on the reference host with generated notes. | All targets are met. |
+| AT-20 | STAT-1 | Call `/_semiotics/status` with no admin token set, with a wrong token, and with the correct token. | `404`, `401`, and `200` with JSON. |
+
+The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of these locations:
+
+- A note with `publish: false`.
+- A note in an excluded folder.
+- A `%%comment%%` in a published note.
+- An attachment that no note uses.
+- A note with frontmatter that is not valid YAML.
+- A note that is not published, and that a published note embeds.
+- A tag that only a note that is not published uses.
+
+---
+
+## 21. Milestones
+
+### M1: first usable version
+
+- `serve` command, sync over SSH and HTTPS, and the poll timer.
+- Webhook with the GitHub method and the Bearer token method.
+- CommonMark with GFM.
+- Wikilinks, image embeds, note embeds, callouts, highlights, comments, and tags.
+- Publish rules, and the properties `title`, `publish`, `permalink`, `aliases`, and `tags`.
+- Folder pages and the home page.
+- A basic built-in theme, and theme override.
+- Atomic switch of the live build.
+- `health` and `ready` endpoints, and logs.
+- `build` and `check` commands.
+
+### M2: v1.0
+
+- Backlinks, table of contents, and tag pages.
+- Search, feed, sitemap, and robots file.
+- Math and Mermaid.
+- Audio, video, and PDF embeds, and block links.
+- Dates from Git, and redirects.
+- Status endpoint and all webhook methods.
+- The full built-in theme (DEF-1 to DEF-10).
+- Compression.
+- All acceptance tests pass.
+
+### M3: after v1.0
+
+- TLS mode `acme`.
+- `preview` command.
+- Image sizes (EMB-3).
+- Signed images and SBOM.
+- Candidates: graph view, incremental builds, Git LFS.
+
+---
+
+## 22. Decisions to confirm
+
+| ID | Question | Proposal | Alternatives |
+| --- | --- | --- | --- |
+| D1 | Implementation language and template language | Go, with Go `html/template` | Rust with MiniJinja; Node.js with Nunjucks |
+| D2 | Default publish mode | `all`. This agrees with "push your vault". | `opt-in`. Safer for vaults with private notes. Obsidian Publish works this way. |
+| D3 | TLS | Reverse proxy in v1. Built-in ACME in M3. | Built-in ACME in v1. |
+| D4 | Default SSH host key check | `accept-new` | `strict` |
+| D5 | Dataview and other plugin blocks | Hide, with a warning | Show as code |
+| D6 | Git LFS and submodules | Not in v1 | LFS in v1. Many vaults keep images in LFS. |
+| D7 | Case of URLs | Lowercase | Keep the case of the file name |
+| D8 | Theme from a separate Git repository | Not in v1. The theme is in the notes repository or on a mounted volume. | `SEMIOTICS_THEME_REPO_URL` in v1 |
+| D9 | `publish.css` from Obsidian Publish | Opt-in through `theme.custom_css` | Use `publish.css` automatically if it exists |
+| D10 | Image registry | `ghcr.io/loganrf/semiotics` | Docker Hub |
+
+---
+
+## Appendix A. Implementation notes (non-normative)
+
+These notes are suggestions for a Go implementation (decision D1). They are not requirements.
+
+- **Markdown:** `github.com/yuin/goldmark` with its GFM and footnote extensions. Write extensions for wikilinks, embeds, callouts, highlights, comments, tags, block IDs, and math. Examine the community goldmark extensions for wikilinks and callouts before you write new ones.
+- **Code highlight:** `github.com/alecthomas/chroma/v2` with CSS classes (MD-4).
+- **YAML:** a maintained YAML parser with limits on aliases and size, for example `github.com/goccy/go-yaml`.
+- **Git:** `github.com/go-git/go-git/v5` needs no `git` binary and no shell (OPS-4). Measure the speed of the history walk for dates (DATE-1, DATE-2). The alternative is the `git` binary with one `git log --name-only` call for all dates. If the implementation uses OpenSSH, copy the key to `/tmp` with mode `0600` first (CFG-3).
+- **Dates:** read the history one time, from the tip to the first commit. Do not run one Git command for each file.
+- **Attachments:** if an attachment has the same content hash as in the previous build output, make a hard link. Do not copy it again.
+- **Compression:** keep compressed files by content hash, and use them again in the next build. Use a medium Brotli level for speed.
+- **ACME:** `golang.org/x/crypto/acme/autocert` or `github.com/caddyserver/certmagic`.
+- **Base image:** `gcr.io/distroless/static-debian12:nonroot`. Its user ID is 65532 (OPS-2).
+- **Search in the built-in theme:** a small client library, for example MiniSearch, as a local file.
