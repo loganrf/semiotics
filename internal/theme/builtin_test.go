@@ -486,6 +486,28 @@ func TestBuiltinStatic(t *testing.T) {
 			t.Errorf("katex.min.css refers to %s, which is not a static file", u)
 		}
 	}
+	// main.css loads the local fonts. Each font file must exist (DEF-5).
+	mainCSS, ok := byRel["css/main.css"]
+	if !ok {
+		t.Fatal("no css/main.css")
+	}
+	fonts := 0
+	for _, r := range regexp.MustCompile(`url\(([^)]+)\)`).FindAllStringSubmatch(string(mainCSS.Data), -1) {
+		u := strings.Trim(r[1], `"'`)
+		if strings.HasPrefix(u, "data:") {
+			continue
+		}
+		fonts++
+		if !strings.HasSuffix(u, ".woff2") {
+			t.Errorf("main.css refers to %s, want woff2 or data: only", u)
+		}
+		if _, ok := static[u]; !ok {
+			t.Errorf("main.css refers to %s, which is not a static file", u)
+		}
+	}
+	if fonts == 0 {
+		t.Error("main.css loads no local fonts")
+	}
 	for _, rel := range []string{"css/main.css", "css/syntax.css", "js/scheme.js", "js/main.js", "js/search.js", "js/math.js", "js/diagrams.js", "vendor/katex/katex.min.js", "vendor/mermaid/mermaid.min.js", "favicon.svg"} {
 		if _, ok := byRel[rel]; !ok {
 			t.Errorf("no static file %s", rel)

@@ -136,4 +136,4 @@ semiotics does not fetch Git LFS objects or Git submodules. Graph view and incre
 
 ## License
 
-MIT. The built-in theme includes KaTeX and Mermaid, which have the MIT license. Their license files are in `internal/theme/builtin/static/vendor/`.
+MIT. The built-in theme includes KaTeX and Mermaid, which have the MIT license, and the fonts Archivo and IBM Plex Mono, which have the SIL Open Font License 1.1. Their license files are in `internal/theme/builtin/static/vendor/`.
