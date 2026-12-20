@@ -87,6 +87,13 @@ func (o *output) bytes(urlPath string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
+	// INC-5: the same content as in the previous build: make a hard link.
+	if old, ok := o.prev[urlPath]; ok && old.Hash == hex.EncodeToString(sum[:8]) && old.Size == int64(len(data)) {
+		oldPath := filepath.Join(o.b.in.Previous, SiteDir, filepath.FromSlash(strings.TrimPrefix(urlPath, "/")))
+		if prev, err := os.ReadFile(oldPath); err == nil && bytes.Equal(prev, data) && os.Link(oldPath, p) == nil {
+			return nil
+		}
+	}
 	return os.WriteFile(p, data, 0o644)
 }
 

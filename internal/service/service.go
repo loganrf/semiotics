@@ -94,6 +94,11 @@ type BuildEvent struct {
 	Result   string             `json:"result"`
 	Errors   []build.Diagnostic `json:"errors"`
 	Warnings []build.Diagnostic `json:"warnings"`
+	// INC-10 and section 7.5.
+	Type          string `json:"type,omitempty"`
+	NotesRendered int    `json:"notes_rendered"`
+	NotesCached   int    `json:"notes_cached"`
+	LFSDownloaded int    `json:"lfs_objects_downloaded"`
 }
 
 // New makes a service.
@@ -313,7 +318,7 @@ func (s *Service) job(ctx context.Context, force bool) bool {
 		return false
 	}
 	// LFS-10: after E-LFS, try again with the sequence of SYNC-11.
-	return s.build(ctx, res.Commit, key)
+	return s.build(ctx, res.Commit, key, force)
 }
 
 func (s *Service) syncOptions() gitsync.Options {
@@ -372,7 +377,7 @@ func (s *Service) pruneLFS(log *slog.Logger) {
 
 // build makes a build output and makes it live if the build has no errors.
 // It returns true after the error E-LFS, so that the job queue tries again.
-func (s *Service) build(ctx context.Context, commit, key string) (retry bool) {
+func (s *Service) build(ctx context.Context, commit, key string, force bool) (retry bool) {
 	s.setState("building")
 	log := s.Log.With("component", "build")
 	start := time.Now()
@@ -387,7 +392,8 @@ func (s *Service) build(ctx context.Context, commit, key string) (retry bool) {
 	id := s.Store.NewID(commit, start)
 	log.Info("start", "build_id", id, "commit", commit)
 	prev := ""
-	if live := s.Server.Live(); live != nil {
+	live := s.Server.Live()
+	if live != nil {
 		prev = live.Dir
 	}
 	fetcher, err := s.lfsFetcher()
@@ -400,20 +406,26 @@ func (s *Service) build(ctx context.Context, commit, key string) (retry bool) {
 		s.mu.Unlock()
 		return false
 	}
+	var cache build.RenderCache
+	if s.Env.Incremental {
+		cache = &build.DirCache{Dir: filepath.Join(s.Env.DataDir, "cache", "render")}
+	}
 	res := build.Run(build.Input{
-		Ctx:      ctx,
-		LFS:      fetcher,
-		RepoRoot: s.repoDir(),
-		Env:      s.Env,
-		Commit:   commit,
-		Dates:    dates,
-		BuildID:  id,
-		BuildKey: key,
-		OutDir:   s.Store.TempDir(id),
-		Write:    true,
-		Logger:   s.Log,
-		CacheDir: filepath.Join(s.stateDir(), "compress-cache"),
-		Previous: prev,
+		Ctx:         ctx,
+		LFS:         fetcher,
+		RenderCache: cache,
+		FullBuild:   force || live == nil, // INC-7
+		RepoRoot:    s.repoDir(),
+		Env:         s.Env,
+		Commit:      commit,
+		Dates:       dates,
+		BuildID:     id,
+		BuildKey:    key,
+		OutDir:      s.Store.TempDir(id),
+		Write:       true,
+		Logger:      s.Log,
+		CacheDir:    filepath.Join(s.stateDir(), "compress-cache"),
+		Previous:    prev,
 	})
 	if ctx.Err() != nil {
 		s.Store.Discard(id)
@@ -422,7 +434,8 @@ func (s *Service) build(ctx context.Context, commit, key string) (retry bool) {
 	}
 	redactDiags(res.Errors, s.Env)
 	LogDiagnostics(log, res)
-	ev := &BuildEvent{Time: time.Now().UTC(), Errors: nonNil(res.Errors), Warnings: nonNil(res.Warnings)}
+	ev := &BuildEvent{Time: time.Now().UTC(), Errors: nonNil(res.Errors), Warnings: nonNil(res.Warnings),
+		Type: res.Type, NotesRendered: res.NotesRendered, NotesCached: res.NotesCached, LFSDownloaded: res.LFSDownloaded}
 	defer func() {
 		s.mu.Lock()
 		s.st.LastBuild = ev
@@ -448,11 +461,12 @@ func (s *Service) build(ctx context.Context, commit, key string) (retry bool) {
 		log.Error("cannot make the build live", "build_id", id, "code", "E-IO", "err", err)
 		return false
 	}
-	live := &server.Live{ID: id, Dir: dir, Manifest: res.Manifest}
+	live = &server.Live{ID: id, Dir: dir, Manifest: res.Manifest}
 	s.Server.SetLive(live)
 	s.setLiveStatus(live)
 	ev.Result = "ok"
-	log.Info("complete", "build_id", id, "notes", res.Manifest.Notes,
+	log.Info("complete", "build_id", id, "notes", res.Manifest.Notes, "type", res.Type,
+		"notes_rendered", res.NotesRendered, "notes_cached", res.NotesCached,
 		"lfs_objects_downloaded", res.LFSDownloaded,
 		"warnings", len(res.Warnings), "duration_ms", time.Since(start).Milliseconds())
 	for _, old := range s.Store.Prune() {

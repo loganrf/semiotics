@@ -57,6 +57,11 @@ type Input struct {
 	// LFS gets Git LFS objects (section 7.5). Nil: Git LFS is off, and a
 	// pointer file is not published (SYNC-9).
 	LFS *lfs.Fetcher
+	// RenderCache keeps note renders between builds (section 14.7). Nil:
+	// each build is a full build.
+	RenderCache RenderCache
+	// FullBuild renders all notes, but writes the cache (INC-7).
+	FullBuild bool
 }
 
 // Result is the result of one build.
@@ -66,6 +71,10 @@ type Result struct {
 	Warnings []Diagnostic
 	// LFSDownloaded is the number of Git LFS objects that the build downloaded.
 	LFSDownloaded int
+	// Type is "full" or "incremental" (INC-10).
+	Type string
+	// NotesRendered and NotesCached count the note bodies (INC-10).
+	NotesRendered, NotesCached int
 }
 
 // OK tells if the build has no errors.
@@ -84,6 +93,7 @@ type noteState struct {
 	created    time.Time
 	updated    time.Time
 	tags       []string // spellings, without '#'
+	docHash    string   // refer to builder.docHash
 }
 
 type folderState struct {
@@ -126,6 +136,11 @@ type builder struct {
 	lfsFailed     map[string]bool   // repository paths without an LFS object
 	lfsUsed       map[string]bool   // OIDs
 	lfsDownloaded int
+
+	cacheUsed     map[string]bool
+	cacheErr      sync.Once
+	notesRendered int
+	notesCached   int
 }
 
 // Run makes one build.
@@ -147,12 +162,23 @@ func Run(in Input) *Result {
 		lfsDone:    map[string]bool{},
 		lfsFailed:  map[string]bool{},
 		lfsUsed:    map[string]bool{},
+		cacheUsed:  map[string]bool{},
 	}
 	res := &Result{}
 	b.run(res)
 	res.Errors = b.errors
 	res.Warnings = b.warnings
 	res.LFSDownloaded = b.lfsDownloaded
+	res.NotesRendered, res.NotesCached = b.notesRendered, b.notesCached
+	res.Type = "full"
+	if in.RenderCache != nil && !in.FullBuild {
+		res.Type = "incremental"
+	}
+	if in.RenderCache != nil && len(res.Errors) == 0 && b.cfg != nil {
+		if err := in.RenderCache.Keep(b.cacheUsed); err != nil { // INC-8
+			b.log.Warn("cannot delete old render cache entries", "err", err)
+		}
+	}
 	if in.Env != nil && in.Env.Strict && len(b.warnings) > 0 && len(res.Errors) == 0 {
 		res.Errors = append(res.Errors, Diagnostic{Code: "E-STRICT",
 			Message: fmt.Sprintf("%d warnings and SEMIOTICS_STRICT is true (BLD-7)", len(b.warnings))})
@@ -265,6 +291,7 @@ func (b *builder) parseNotes() {
 	parallel(len(b.order), func(i int) {
 		ns := b.order[i]
 		ns.doc = b.engine.Parse(ns.n.Body, ns.n.Props.Title, ns.n.BodyLine-1)
+		ns.docHash = hashDoc(ns.n.Path, ns.n.Props.Title, ns.n.BodyLine, ns.n.Body)
 	})
 	for _, ns := range b.order {
 		if ns.doc.Unsupported > 0 && b.cfg.UnsupportedBlocks == "hide" {
@@ -643,9 +670,25 @@ func (b *builder) ImageSize(key string) (int, int, bool) {
 
 // renderNotes renders all published notes in parallel.
 func (b *builder) renderNotes() {
+	if b.in.RenderCache == nil {
+		parallel(len(b.order), func(i int) {
+			ns := b.order[i]
+			ns.html = b.engine.Render(ns.doc, b, markdown.RenderOptions{From: ns.n.Path})
+		})
+		b.notesRendered = len(b.order)
+		return
+	}
+	key := b.cacheKey()
+	var mu sync.Mutex
 	parallel(len(b.order), func(i int) {
-		ns := b.order[i]
-		ns.html = b.engine.Render(ns.doc, b, markdown.RenderOptions{From: ns.n.Path})
+		cached := b.renderCached(b.order[i], key)
+		mu.Lock()
+		if cached {
+			b.notesCached++
+		} else {
+			b.notesRendered++
+		}
+		mu.Unlock()
 	})
 }
 

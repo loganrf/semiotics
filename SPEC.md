@@ -1097,7 +1097,7 @@ A file that is larger than its limit is not published. semiotics writes the warn
 
 An incremental build uses the results of the previous build for the parts that did not change. It is faster, and it makes the same output as a full build.
 
-- **INC-1** The `site/` folder of an incremental build must be equal, byte for byte, to the `site/` folder of a full build of the same commit, theme, and configuration. (Reason: an incremental build must never show old content.)
+- **INC-1** The `site/` folder of an incremental build must be equal, byte for byte, to the `site/` folder of a full build of the same commit, theme, and configuration. (Reason: an incremental build must never show old content.) The only exception is a value that comes from the build time, for example the `updated` value of a feed without dates.
 - **INC-2** semiotics keeps a render cache in `/data/cache/render/`. An entry holds the HTML of one note body, and a record of each lookup that the render did. A lookup is a link resolution, an embed, a heading ID, a block ID, an image size, or a tag URL.
 - **INC-3** semiotics can use a cache entry for a note only if these items did not change:
   - The content of the note.
@@ -1108,7 +1108,7 @@ An incremental build uses the results of the previous build for the parts that d
 - **INC-4** semiotics renders all page templates for each build. (Reason: a change to one note can change the navigation, the backlinks, and the tag lists of many pages.)
 - **INC-5** If an output file has the same content as the file in the live build, semiotics makes a hard link to the file of the live build. It also makes hard links to the compressed copies, and does not compress the file again.
 - **INC-6** semiotics should read only the new commits for the dates (section 9.5), if the new tip comes after the previous tip in the history. If not (for example after a force-push), it reads the full history again.
-- **INC-7** These events start a full build: the first build, `SEMIOTICS_INCREMENTAL=false`, a `SIGHUP` trigger (TRIG-4), a cache key that changed, and a cache that semiotics cannot read. For a cache that semiotics cannot read, semiotics deletes the cache and writes a log line at level `warn`.
+- **INC-7** These events start a full build: the first build, `SEMIOTICS_INCREMENTAL=false`, a `SIGHUP` trigger (TRIG-4), a cache key that changed, and a cache that semiotics cannot read. For a cache entry that semiotics cannot read, semiotics deletes the entry, renders the note again, and writes a log line at level `warn`.
 - **INC-8** After each successful build, semiotics deletes the cache entries that the build did not use.
 - **INC-9** `preview` keeps the render cache in memory, with the same rules. `build` and `check` always make a full build.
 - **INC-10** The status endpoint and the log line at the end of a build give the build type (`full` or `incremental`), and the number of notes that semiotics rendered and that it took from the cache.

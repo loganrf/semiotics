@@ -89,6 +89,7 @@ type previewer struct {
 	rl    *reloader
 	dates *gitsync.Dates
 	lfs   *lfs.Fetcher
+	cache build.MemCache // INC-9
 }
 
 func (p *previewer) liveID() string {
@@ -139,6 +140,10 @@ func (p *previewer) build(ctx context.Context) {
 		NoCompress: true,
 		Ctx:        ctx,
 	}
+	if p.o.Env.Incremental {
+		in.RenderCache = &p.cache
+		in.FullBuild = p.srv.Live() == nil
+	}
 	if p.o.Env.GitLFS {
 		if p.lfs == nil {
 			p.lfs = lfs.LocalFetcher(p.o.Source) // LFS-11: no network
@@ -173,7 +178,8 @@ func (p *previewer) build(ctx context.Context) {
 	}
 	p.srv.SetLive(&server.Live{ID: in.BuildID, Dir: dir, Manifest: res.Manifest})
 	p.store.Prune()
-	log.Info("complete", "build_id", in.BuildID, "notes", res.Manifest.Notes,
+	log.Info("complete", "build_id", in.BuildID, "notes", res.Manifest.Notes, "type", res.Type,
+		"notes_rendered", res.NotesRendered, "notes_cached", res.NotesCached,
 		"warnings", len(res.Warnings), "duration_ms", time.Since(start).Milliseconds())
 	p.rl.notify(state{Build: in.BuildID, Warnings: len(res.Warnings)})
 }
