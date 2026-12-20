@@ -1,0 +1,49 @@
+{{- /* <title>, description, canonical link, Open Graph, and feed link (DEF-10). */ -}}
+{{- $title := .Page.Title -}}
+{{- if eq .Page.Kind "404" }}{{ $title = default "Page not found" .Page.Title }}{{ end -}}
+{{- $desc := .Page.Description -}}
+{{- if not $desc }}{{ $desc = .Page.Summary }}{{ end -}}
+{{- if not $desc }}{{ $desc = .Site.Description }}{{ end -}}
+{{- $desc = truncate 200 $desc -}}
+<title>{{ if or (eq .Page.Kind "home") (not $title) (eq $title .Site.Title) }}{{ .Site.Title }}{{ else }}{{ $title }} · {{ .Site.Title }}{{ end }}</title>
+{{- with $desc }}
+<meta name="description" content="{{ . }}">
+{{- end }}
+{{- with .Site.Author }}
+<meta name="author" content="{{ . }}">
+{{- end }}
+<meta name="generator" content="semiotics{{ with .Site.Build.Version }} {{ . }}{{ end }}">
+<meta name="color-scheme" content="light dark">
+{{- if .Page.NoIndex }}
+<meta name="robots" content="noindex">
+{{- end }}
+{{- with .Page.Permalink }}
+<link rel="canonical" href="{{ . }}">
+{{- end }}
+<meta property="og:site_name" content="{{ .Site.Title }}">
+<meta property="og:title" content="{{ default .Site.Title $title }}">
+{{- with $desc }}
+<meta property="og:description" content="{{ . }}">
+{{- end }}
+{{- with .Page.Permalink }}
+<meta property="og:url" content="{{ . }}">
+{{- end }}
+<meta property="og:type" content="{{ if eq .Page.Kind "note" }}article{{ else }}website{{ end }}">
+{{- with .Page.Image }}
+<meta property="og:image" content="{{ . }}">
+{{- end }}
+{{- if eq .Page.Kind "note" }}
+{{- if not .Page.Created.IsZero }}
+<meta property="article:published_time" content="{{ iso8601 .Page.Created }}">
+{{- end }}
+{{- if not .Page.Updated.IsZero }}
+<meta property="article:modified_time" content="{{ iso8601 .Page.Updated }}">
+{{- end }}
+{{- range .Page.Tags }}
+<meta property="article:tag" content="{{ .Title }}">
+{{- end }}
+{{- end }}
+<meta name="twitter:card" content="{{ if .Page.Image }}summary_large_image{{ else }}summary{{ end }}">
+{{- with .Site.FeedURL }}
+<link rel="alternate" type="application/atom+xml" title="{{ $.Site.Title }}" href="{{ . }}">
+{{- end }}

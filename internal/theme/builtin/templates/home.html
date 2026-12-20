@@ -1,0 +1,40 @@
+{{ define "main" -}}
+<article class="article home{{ range .Page.CSSClasses }} {{ . }}{{ end }}">
+<header class="article-header">
+<h1 class="article-title">{{ default .Site.Title .Page.Title }}</h1>
+{{- if .Page.SourcePath }}
+{{ template "partials/page-meta.html" . }}
+{{- else }}{{ with .Site.Description }}
+<p class="lead">{{ . }}</p>
+{{- end }}{{ end }}
+</header>
+{{ template "partials/toc.html" . }}
+<div class="article-body">
+{{- with .Page.Content }}
+<div class="content">
+{{ . }}
+</div>
+{{- end }}
+{{- if not .Page.SourcePath }}
+{{- /* No home note: the home page lists the content root (HOME-1, rule 5). */ -}}
+{{- $root := .Page.Folder }}{{ if not $root }}{{ $root = .Site.Root }}{{ end }}
+{{- with $root }}
+{{ template "partials/folder-list.html" . }}
+{{- end }}
+{{- with .Site.Recent }}
+<section class="listing">
+<h2>Recently updated</h2>
+<ul class="page-list">
+{{- range . }}
+{{ template "partials/page-item.html" . }}
+{{- end }}
+</ul>
+</section>
+{{- end }}
+{{- end }}
+</div>
+<footer class="article-footer">
+{{- template "partials/backlinks.html" . }}
+</footer>
+</article>
+{{- end }}

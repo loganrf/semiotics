@@ -1,0 +1,38 @@
+{{ define "main" -}}
+{{ template "partials/breadcrumbs.html" . }}
+<article class="article tag-page">
+<header class="article-header">
+<h1 class="article-title">{{ .Page.Title }}</h1>
+{{- with .Page.Tag }}
+<p class="page-meta"><span>{{ .Count }} {{ if eq .Count 1 }}note{{ else }}notes{{ end }}</span>
+{{- with .Parent }}<span>In <a class="tag" href="{{ .URL }}">#{{ .Title }}</a></span>{{ end }}</p>
+{{- end }}
+</header>
+<div class="article-body">
+{{- with .Page.Tag }}
+{{- with .Children }}
+<section class="listing">
+<h2>Nested tags</h2>
+<ul class="tag-cloud">
+{{- range . }}
+<li><a class="tag" href="{{ .URL }}">#{{ .Title }}</a> <span class="count">{{ .Count }}<span class="visually-hidden"> {{ if eq .Count 1 }}note{{ else }}notes{{ end }}</span></span></li>
+{{- end }}
+</ul>
+</section>
+{{- end }}
+<section class="listing">
+<h2>Notes</h2>
+{{- with .Pages }}
+<ul class="page-list">
+{{- range . }}
+{{ template "partials/page-item.html" . }}
+{{- end }}
+</ul>
+{{- else }}
+<p>No notes have this tag.</p>
+{{- end }}
+</section>
+{{- end }}
+</div>
+</article>
+{{- end }}

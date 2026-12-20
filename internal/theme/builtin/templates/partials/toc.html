@@ -1,0 +1,14 @@
+{{- /* Table of contents (PAGE-2): only with ShowTOC and two or more headings.
+   On wide screens it is a column at the side of the note. */ -}}
+{{- if and .Page.ShowTOC (gt (len .Page.TOC) 1) }}
+<nav class="toc-aside" aria-label="Table of contents">
+<details class="toc" open>
+<summary>On this page</summary>
+<ol>
+{{- range .Page.TOC }}{{ if le .Level 4 }}
+<li class="toc-l{{ .Level }}"><a href="#{{ .ID }}">{{ .Text }}</a></li>
+{{- end }}{{ end }}
+</ol>
+</details>
+</nav>
+{{- end }}

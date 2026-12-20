@@ -1,0 +1,22 @@
+{{- /* Dates, reading time, and tags of a page. */ -}}
+{{- $created := .Page.Created }}{{ $updated := .Page.Updated }}
+{{- if or (not $created.IsZero) (not $updated.IsZero) (gt .Page.ReadingMinutes 0) }}
+<p class="page-meta">
+{{- if not $created.IsZero }}
+<span>Created <time datetime="{{ iso8601 $created }}">{{ date "2 January 2006" $created }}</time></span>
+{{- end }}
+{{- if not $updated.IsZero }}{{ if or $created.IsZero (ne (date "2006-01-02" $created) (date "2006-01-02" $updated)) }}
+<span>Updated <time datetime="{{ iso8601 $updated }}">{{ date "2 January 2006" $updated }}</time></span>
+{{- end }}{{ end }}
+{{- if gt .Page.ReadingMinutes 0 }}
+<span>{{ .Page.ReadingMinutes }} min read</span>
+{{- end }}
+</p>
+{{- end }}
+{{- with .Page.Tags }}
+<ul class="tag-list" aria-label="Tags">
+{{- range . }}
+<li><a class="tag" href="{{ .URL }}">#{{ .Title }}</a></li>
+{{- end }}
+</ul>
+{{- end }}

@@ -1,0 +1,41 @@
+{{- $math := and .Page.HasMath (index .Site.Features "math") -}}
+{{- $mermaid := and .Page.HasMermaid (index .Site.Features "mermaid") -}}
+<!DOCTYPE html>
+<html lang="{{ default "en" .Site.Language }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="{{ asset "js/scheme.js" }}"></script>
+{{ template "partials/head.html" . }}
+<link rel="icon" href="{{ asset "favicon.svg" }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ asset "css/main.css" }}">
+<link rel="stylesheet" href="{{ asset "css/syntax.css" }}">
+{{- if $math }}
+<link rel="stylesheet" href="{{ asset "vendor/katex/katex.min.css" }}">
+{{- end }}
+{{- with .Site.CustomCSS }}
+<link rel="stylesheet" href="{{ . }}">
+{{- end }}
+<script defer src="{{ asset "js/main.js" }}"></script>
+{{- if $math }}
+<script defer src="{{ asset "vendor/katex/katex.min.js" }}"></script>
+<script defer src="{{ asset "js/math.js" }}"></script>
+{{- end }}
+{{- if $mermaid }}
+<script defer src="{{ asset "vendor/mermaid/mermaid.min.js" }}"></script>
+<script defer src="{{ asset "js/diagrams.js" }}"></script>
+{{- end }}
+{{- block "head" . }}{{ end }}
+</head>
+<body class="kind-{{ .Page.Kind }}">
+<a class="skip-link" href="#_main">Skip to content</a>
+{{ template "partials/header.html" . }}
+<div class="layout">
+{{ template "partials/nav.html" . }}
+<main id="_main" class="main" tabindex="-1">
+{{ template "main" . }}
+</main>
+</div>
+{{ template "partials/footer.html" . }}
+</body>
+</html>

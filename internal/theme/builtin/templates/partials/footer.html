@@ -1,0 +1,14 @@
+<footer class="site-footer">
+<div class="footer-inner">
+<p class="footer-site"><a href="/">{{ .Site.Title }}</a>{{ with .Site.Author }} · {{ . }}{{ end }}</p>
+<ul class="footer-links">
+{{- with .Site.TagsURL }}
+<li><a href="{{ . }}">Tags</a></li>
+{{- end }}
+{{- with .Site.FeedURL }}
+<li><a href="{{ . }}" type="application/atom+xml">Feed</a></li>
+{{- end }}
+<li>Built with <a href="https://github.com/loganrf/semiotics">semiotics</a>{{ with .Site.Build.Version }} {{ . }}{{ end }}</li>
+</ul>
+</div>
+</footer>

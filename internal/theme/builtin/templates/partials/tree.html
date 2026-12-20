@@ -1,0 +1,32 @@
+{{- /* One level of the folder tree. Call with (dict "Folder" folder "Page" page).
+   Only the folders on the path of the current page are open and contain
+   their items. A closed folder is a link to its folder page. A folder shows
+   at most 50 notes and the current note, so that the size of each page does
+   not increase with the number of notes in the vault. */ -}}
+<ul class="tree">
+{{- range .Folder.Folders }}
+<li class="tree-folder">
+<a class="tree-link" href="{{ .URL }}"{{ if eq .URL $.Page.URL }} aria-current="page"{{ end }}>{{ .Title }}</a>
+{{- if hasPrefix $.Page.URL .URL }}
+<details open>
+<summary class="tree-toggle"><span class="visually-hidden">{{ .Title }}</span></summary>
+{{ template "partials/tree.html" (dict "Folder" . "Page" $.Page) }}
+</details>
+{{- else }}
+<span class="tree-mark" aria-hidden="true"></span>
+{{- end }}
+</li>
+{{- end }}
+{{- /* Loop over at most 50 notes: a loop over all notes on each page takes
+   a long time in a large flat vault. */ -}}
+{{- $shown := false }}
+{{- range first 50 .Folder.Notes }}
+<li class="tree-note"><a class="tree-link" href="{{ .URL }}"{{ if eq .URL $.Page.URL }}{{ $shown = true }} aria-current="page"{{ end }}>{{ .Title }}</a></li>
+{{- end }}
+{{- if gt (len .Folder.Notes) 50 }}
+{{- if and (not $shown) (eq $.Page.Kind "note") $.Page.Folder (eq $.Page.Folder.URL .Folder.URL) }}
+<li class="tree-note"><a class="tree-link" href="{{ $.Page.URL }}" aria-current="page">{{ $.Page.Title }}</a></li>
+{{- end }}
+<li class="tree-note tree-more"><a class="tree-link" href="{{ .Folder.URL }}">All {{ len .Folder.Notes }} notes<span class="visually-hidden"> in {{ .Folder.Title }}</span></a></li>
+{{- end }}
+</ul>

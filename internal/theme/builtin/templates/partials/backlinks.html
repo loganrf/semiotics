@@ -1,0 +1,11 @@
+{{- /* Notes that link to this page (PAGE-1). */ -}}
+{{- if index .Site.Features "backlinks" }}{{ with .Page.Backlinks }}
+<section class="backlinks">
+<h2>Links to this page</h2>
+<ul class="page-list">
+{{- range . }}
+{{ template "partials/page-item.html" . }}
+{{- end }}
+</ul>
+</section>
+{{- end }}{{ end }}

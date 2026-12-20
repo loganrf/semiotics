@@ -1,0 +1,13 @@
+{{ define "main" -}}
+<article class="article not-found">
+<header class="article-header">
+<h1 class="article-title">{{ default "Page not found" .Page.Title }}</h1>
+</header>
+<div class="article-body">
+<div class="content">
+<p>There is no page at this address. The page may have moved, or it may not be published.</p>
+<p><a href="/">Go to the home page</a>{{ if .Site.SearchURL }}<span class="needs-js">, or search the notes</span>{{ end }}.</p>
+</div>
+</div>
+</article>
+{{- end }}
