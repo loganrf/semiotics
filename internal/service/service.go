@@ -63,6 +63,8 @@ type Status struct {
 	LiveBuild *LiveStatus `json:"live_build"`
 	LastSync  *Event      `json:"last_sync"`
 	LastBuild *BuildEvent `json:"last_build"`
+	// TLS is the state of the certificate in TLS mode acme.
+	TLS any `json:"tls,omitempty"`
 }
 
 // LiveStatus describes the live build.
@@ -337,6 +339,10 @@ func (s *Service) build(ctx context.Context, commit, key string) {
 	}
 	id := s.Store.NewID(commit, start)
 	log.Info("start", "build_id", id, "commit", commit)
+	prev := ""
+	if live := s.Server.Live(); live != nil {
+		prev = live.Dir
+	}
 	res := build.Run(build.Input{
 		RepoRoot: s.repoDir(),
 		Env:      s.Env,
@@ -348,6 +354,7 @@ func (s *Service) build(ctx context.Context, commit, key string) {
 		Write:    true,
 		Logger:   s.Log,
 		CacheDir: filepath.Join(s.stateDir(), "compress-cache"),
+		Previous: prev,
 	})
 	if ctx.Err() != nil {
 		s.Store.Discard(id)

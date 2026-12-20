@@ -44,7 +44,9 @@ type Env struct {
 
 	Port           int
 	TLSMode        string
+	TLSPort        int
 	ACMEEmail      string
+	ACMEDirectory  string
 	CSP            string
 	CSPSet         bool
 	AccessLog      bool
@@ -61,6 +63,9 @@ type Env struct {
 	LogLevel   string
 	LogFormat  string
 }
+
+// DefaultACMEDirectory is the ACME directory of Let's Encrypt.
+const DefaultACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 
 // DefaultSSHKeyFile is the default container path of the SSH key.
 const DefaultSSHKeyFile = "/run/secrets/semiotics_ssh_key"
@@ -103,7 +108,9 @@ func LoadEnv(lookup Lookup, mode Mode) (*Env, []error) {
 
 	e.Port = r.integer("SEMIOTICS_PORT", 8080)
 	e.TLSMode = r.str("SEMIOTICS_TLS_MODE", "off")
+	e.TLSPort = r.integer("SEMIOTICS_TLS_PORT", 8443)
 	e.ACMEEmail = r.str("SEMIOTICS_ACME_EMAIL", "")
+	e.ACMEDirectory = r.str("SEMIOTICS_ACME_DIRECTORY", DefaultACMEDirectory)
 	e.CSP, e.CSPSet = r.lookup("SEMIOTICS_CSP")
 	e.CSP = strings.TrimSpace(e.CSP)
 	e.AccessLog = r.boolean("SEMIOTICS_ACCESS_LOG", false)
@@ -271,10 +278,7 @@ func (r *reader) check(e *Env, mode Mode) {
 	switch e.TLSMode {
 	case "off":
 	case "acme":
-		if e.ACMEEmail == "" {
-			r.fail("SEMIOTICS_ACME_EMAIL is necessary when SEMIOTICS_TLS_MODE is acme")
-		}
-		r.fail("SEMIOTICS_TLS_MODE: acme is not available in this version (milestone M3); use a reverse proxy")
+		r.checkACME(e)
 	default:
 		r.fail("SEMIOTICS_TLS_MODE: %q must be off or acme", e.TLSMode)
 	}
@@ -318,6 +322,35 @@ func (r *reader) check(e *Env, mode Mode) {
 	}
 	if !strings.HasPrefix(e.DataDir, "/") {
 		r.fail("SEMIOTICS_DATA_DIR: %q must be an absolute container path", e.DataDir)
+	}
+}
+
+// checkACME checks the values for TLS mode acme (section 15.1).
+func (r *reader) checkACME(e *Env) {
+	if e.ACMEEmail == "" {
+		r.fail("SEMIOTICS_ACME_EMAIL is necessary when SEMIOTICS_TLS_MODE is acme")
+	} else if at := strings.Index(e.ACMEEmail, "@"); at < 1 || at == len(e.ACMEEmail)-1 || strings.ContainsAny(e.ACMEEmail, " ,<>") {
+		r.fail("SEMIOTICS_ACME_EMAIL: %q is not an email address", e.ACMEEmail)
+	}
+	if e.TLSPort < 1 || e.TLSPort > 65535 {
+		r.fail("SEMIOTICS_TLS_PORT: %d is not a valid TCP port", e.TLSPort)
+	} else if e.TLSPort == e.Port {
+		r.fail("SEMIOTICS_TLS_PORT: %d is also SEMIOTICS_PORT: use two different ports", e.TLSPort)
+	}
+	if e.Scheme != "https" {
+		r.fail("SEMIOTICS_SITE_SCHEME: must be https when SEMIOTICS_TLS_MODE is acme")
+	}
+	if e.Domain != "" && validHost(e.Domain) {
+		if _, err := netip.ParseAddr(strings.Trim(e.Domain, "[]")); err == nil {
+			r.fail("SEMIOTICS_DOMAIN: TLS mode acme needs a domain name, not an IP address")
+		} else if !strings.Contains(strings.Trim(e.Domain, "."), ".") {
+			r.fail("SEMIOTICS_DOMAIN: TLS mode acme needs a public domain name, for example notes.example.com")
+		}
+	} else if strings.Contains(e.Domain, ":") && !strings.Contains(e.Domain, "/") {
+		r.fail("SEMIOTICS_DOMAIN: TLS mode acme needs a domain without a port")
+	}
+	if u, err := url.Parse(e.ACMEDirectory); err != nil || u.Scheme != "https" || u.Host == "" {
+		r.fail("SEMIOTICS_ACME_DIRECTORY: %q must be an https URL", e.ACMEDirectory)
 	}
 }
 

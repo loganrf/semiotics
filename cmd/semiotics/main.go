@@ -16,14 +16,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // the image has no time zone files
 
 	"github.com/loganrf/semiotics/internal/build"
+	"github.com/loganrf/semiotics/internal/certs"
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/gitsync"
 	"github.com/loganrf/semiotics/internal/logging"
+	"github.com/loganrf/semiotics/internal/preview"
 	"github.com/loganrf/semiotics/internal/server"
 	"github.com/loganrf/semiotics/internal/service"
 	"github.com/loganrf/semiotics/internal/version"
@@ -44,6 +47,9 @@ Usage:
                                       Make one build from a local folder.
   semiotics check --source <dir> [--strict]
                                       Do a build without output files.
+  semiotics preview --source <dir> [--port <p>] [--host <addr>]
+                                      Serve a local folder. Make a new build
+                                      when a file changes.
   semiotics healthcheck               Exit with 0 if the server is healthy.
   semiotics version                   Write the version.
 
@@ -67,8 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "check":
 		return localBuild(args, false, stdout, stderr)
 	case "preview":
-		fmt.Fprintln(stderr, "semiotics preview is not available in this version (milestone M3)")
-		return exitUsage
+		return runPreview(args, stderr)
 	case "healthcheck":
 		return healthcheck(stderr)
 	case "version", "--version", "-v":
@@ -117,24 +122,67 @@ func serve(stdout, _ io.Writer) int {
 	}
 	svc := service.New(env, log, store, srv)
 
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(env.Port)) // HTTP-1: all addresses
+	newServer := func(h http.Handler) *http.Server {
+		return &http.Server{
+			Handler:           h,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          slog.NewLogLogger(log.With("component", "http").Handler(), slog.LevelWarn),
+		}
+	}
+	// HTTP-1: all addresses.
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(env.Port))
 	if err != nil {
 		log.Error("cannot listen", "component", "http", "port", env.Port, "err", err)
 		return exitUsage
 	}
-	hs := &http.Server{
-		Handler:           srv,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          slog.NewLogLogger(log.With("component", "http").Handler(), slog.LevelWarn),
+	hs := newServer(srv)
+	var tlsServer *http.Server
+	var tlsLn net.Listener
+	if env.TLSMode == "acme" {
+		// Section 15.1: HTTPS on SEMIOTICS_TLS_PORT, and HTTP redirects to HTTPS.
+		mgr, err := certs.New(env, log)
+		if err != nil {
+			log.Error("cannot make the certificate folder", "component", "tls", "err", err)
+			return exitUsage
+		}
+		if tlsLn, err = net.Listen("tcp", ":"+strconv.Itoa(env.TLSPort)); err != nil {
+			log.Error("cannot listen", "component", "http", "port", env.TLSPort, "err", err)
+			return exitUsage
+		}
+		hs.Handler = mgr.HTTPHandler(srv)
+		tlsServer = newServer(srv)
+		tlsServer.TLSConfig = mgr.TLSConfig()
+		srv.Status = func() any {
+			st := svc.Status()
+			st.TLS = mgr.Status()
+			return st
+		}
+		go mgr.Prepare()
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	httpDone := make(chan error, 1)
+	httpDone := make(chan error, 2)
 	go func() { httpDone <- hs.Serve(ln) }()
 	log.Info("listening", "component", "http", "addr", ln.Addr().String())
+	if tlsServer != nil {
+		go func() { httpDone <- tlsServer.ServeTLS(tlsLn, "", "") }()
+		log.Info("listening for HTTPS", "component", "http", "addr", tlsLn.Addr().String())
+	}
+	shutdown := func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		for _, s := range []*http.Server{hs, tlsServer} {
+			if s != nil {
+				wg.Add(1)
+				go func() { defer wg.Done(); s.Shutdown(sctx) }()
+			}
+		}
+		wg.Wait()
+	}
 
 	svcDone := make(chan struct{})
 	go func() {
@@ -154,9 +202,7 @@ func serve(stdout, _ io.Writer) int {
 			}
 			log.Info("stopping", "component", "http", "signal", sig.String())
 			stop()
-			sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			hs.Shutdown(sctx)
-			cancel()
+			shutdown()
 			<-svcDone
 			log.Info("stopped", "component", "http")
 			return exitOK
@@ -166,6 +212,7 @@ func serve(stdout, _ io.Writer) int {
 			}
 			log.Error("HTTP server stopped", "component", "http", "err", err)
 			stop()
+			shutdown()
 			<-svcDone
 			return exitBuild
 		}
@@ -325,5 +372,69 @@ func healthcheck(stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unhealthy: status", resp.StatusCode)
 		return exitBuild
 	}
+	return exitOK
+}
+
+// runPreview runs "semiotics preview" (section 16.5).
+func runPreview(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	source := fs.String("source", "", "folder with the notes (a Git working tree or a plain folder)")
+	port := fs.Int("port", 0, "TCP port (default SEMIOTICS_PORT, or 8080)")
+	host := fs.String("host", "127.0.0.1", "address to listen on; use 0.0.0.0 in a container")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
+		return exitUsage
+	}
+	if *source == "" {
+		fmt.Fprintln(stderr, "semiotics preview: --source is necessary")
+		return exitUsage
+	}
+	env, errs := config.LoadEnv(config.OSLookup, config.ModeLocal)
+	if len(errs) > 0 {
+		for _, err := range errs {
+			fmt.Fprintln(stderr, "config:", err)
+		}
+		return exitUsage
+	}
+	if *port != 0 {
+		if *port < 1 || *port > 65535 {
+			fmt.Fprintf(stderr, "--port %d is not a valid TCP port\n", *port)
+			return exitUsage
+		}
+		env.Port = *port
+	}
+	// Absolute URLs go to the preview, unless SEMIOTICS_DOMAIN has a value.
+	if v, ok := os.LookupEnv("SEMIOTICS_DOMAIN"); !ok || strings.TrimSpace(v) == "" {
+		env.Domain = "localhost"
+		if env.Port != 80 {
+			env.Domain += ":" + strconv.Itoa(env.Port)
+		}
+	}
+	src, err := filepath.Abs(*source)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	if st, err := os.Stat(src); err != nil || !st.IsDir() {
+		fmt.Fprintf(stderr, "--source %s is not a folder\n", *source)
+		return exitUsage
+	}
+	log := logging.New(stderr, env.LogFormat, env.LogLevel)
+	ln, err := net.Listen("tcp", net.JoinHostPort(*host, strconv.Itoa(env.Port)))
+	if err != nil {
+		fmt.Fprintln(stderr, "cannot listen:", err)
+		return exitUsage
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := preview.Run(ctx, preview.Options{Source: src, Env: env, Log: log, Listener: ln}); err != nil {
+		fmt.Fprintln(stderr, "preview:", err)
+		return exitUsage
+	}
+	log.Info("stopped", "component", "http")
 	return exitOK
 }

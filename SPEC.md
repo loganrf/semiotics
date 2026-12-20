@@ -3,11 +3,11 @@
 | Item | Value |
 | --- | --- |
 | Status | Draft |
-| Version | 0.1 |
-| Date | 2026-12-19 |
-| Scope | semiotics v1 |
+| Version | 0.2 |
+| Date | 2026-12-20 |
+| Scope | semiotics v1, with milestone M3 (v1.1) |
 
-This document specifies semiotics v1. Section 22 lists the decisions to confirm before implementation starts.
+This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Section 22 lists the decisions to confirm before implementation starts.
 
 ## Contents
 
@@ -117,7 +117,7 @@ The main input is an Obsidian vault. A plain folder of Markdown files also works
 4. Point a DNS record for your domain to your server.
 5. Start the container with the minimum variables: `SEMIOTICS_DOMAIN`, `SEMIOTICS_REPO_URL`, and the credential (section 6.2).
 6. Map a host port to container port 8080, for example `-p 8080:8080`.
-7. Optional: Put a reverse proxy in front of the container for TLS (section 15.1).
+7. For TLS, put a reverse proxy in front of the container, or use TLS mode `acme` (section 15.1).
 8. Optional: Add a webhook on the Git host for fast updates (section 8.3).
 9. Open `https://<domain>/` in a browser. Make sure that the home note shows.
 
@@ -175,7 +175,7 @@ semiotics is one process in one container. It uses no external database and no e
 | `/data/builds/<build-id>/` | One build output (section 14.3). | Recommended |
 | `/data/builds/current` | Symbolic link to the live build. | Recommended |
 | `/data/state/` | `known_hosts` and `state.json`. | Recommended |
-| `/data/acme/` | TLS certificates. Only for TLS mode `acme`. | Yes, if used |
+| `/data/acme/` | TLS certificates and the ACME account key. Only for TLS mode `acme`. | Yes, if used |
 | `/run/secrets/` | Secret files, for example the SSH key. Read-only. | Not applicable |
 | `/tmp/` | Temporary files. | No |
 
@@ -234,8 +234,10 @@ All relative paths in configuration are relative to the repository root.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SEMIOTICS_PORT` | `8080` | TCP port for HTTP in the container. Map a host port to it with `-p <host port>:8080`. |
-| `SEMIOTICS_TLS_MODE` | `off` | `off` or `acme` (milestone M3). Refer to section 15.1. |
+| `SEMIOTICS_TLS_MODE` | `off` | `off` or `acme`. Refer to section 15.1. |
+| `SEMIOTICS_TLS_PORT` | `8443` | TCP port for HTTPS in the container. Only for TLS mode `acme`. |
 | `SEMIOTICS_ACME_EMAIL` | None | Contact email for the ACME account. Necessary for TLS mode `acme`. |
+| `SEMIOTICS_ACME_DIRECTORY` | `https://acme-v02.api.letsencrypt.org/directory` | Directory URL of the ACME server. Change it for a different certificate authority, or for the Let's Encrypt staging server in tests. |
 | `SEMIOTICS_CSP` | Value from the theme | Value of the `Content-Security-Policy` header. `off` removes the header. |
 | `SEMIOTICS_ACCESS_LOG` | `false` | `true` writes one log line for each HTTP request. |
 | `SEMIOTICS_TRUSTED_PROXIES` | None | Comma-separated list of CIDR ranges. semiotics reads the client address from `X-Forwarded-For` only for requests from these ranges. |
@@ -337,6 +339,8 @@ Examples of values that are not valid:
 - A poll interval of less than `30s`, other than `0`.
 - A repository URL that contains a password or a token.
 - TLS mode `acme` without `SEMIOTICS_ACME_EMAIL`.
+- TLS mode `acme` with a domain that has a port, that is an IP address, or that has no `.`.
+- TLS mode `acme` with `SEMIOTICS_SITE_SCHEME=http`.
 
 ---
 
@@ -598,7 +602,11 @@ Section 19.6 has examples.
 
 - **EMB-1** In a file embed, a value after `|` with the form `W` sets the width in pixels. A value with the form `WxH` sets the width and the height. A different value is the alt text of the image.
 - **EMB-2** If an image embed has no alt text, the `alt` attribute is empty.
-- **EMB-3** semiotics should read the pixel size of each raster image and write the `width` and `height` attributes. If the embed sets only the width, semiotics calculates the height from the aspect ratio. (Milestone M3.)
+- **EMB-3** semiotics should read the pixel size of each raster image and write the `width` and `height` attributes. If the embed sets only the width, semiotics calculates the height from the aspect ratio. (Reason: the browser can then keep the space for the image before it loads it.)
+  - The formats are PNG, JPEG, GIF, WebP, AVIF, and BMP. semiotics reads only the file header.
+  - The size is the size that the browser shows. If the EXIF orientation of a JPEG file (5 to 8) or the rotation of an AVIF file (90 or 270 degrees) turns the image, the width and the height change places.
+  - If semiotics cannot read the size, the `img` element gets only the values of the embed. This is not a warning.
+  - A Markdown image `![alt](path)` with a relative path also gets both attributes.
 - **EMB-4** A note embed becomes `<div class="embed" data-embed-src="<URL>">` with the rendered content and a link to the source note. For a heading, the content is the section from the heading to the next heading of the same or a higher level. For a block, the content is only that block.
 - **EMB-5** Links in embedded content resolve relative to the embedded note, not relative to the note that contains the embed.
 - **EMB-6** Headings in embedded content do not get an `id`. They are not in the table of contents.
@@ -959,7 +967,7 @@ The poll timer thus also finds changes in a theme on a mounted volume.
 7. Render the body of each published note to HTML. Resolve all links and embeds.
 8. Calculate backlinks, tags, and the folder tree.
 9. Load the theme. Render all pages.
-10. Copy the published attachments and the theme static files.
+10. Copy the published attachments and the theme static files. If an attachment has the same content as in the live build, make a hard link to the file of the live build.
 11. Write the feed, the sitemap, the robots file, the search index, the redirect table, and the 404 page.
 12. For each text file larger than 1 KiB, write a gzip copy and a Brotli copy.
 13. Write `manifest.json`.
@@ -1040,7 +1048,19 @@ A file that is larger than its limit is not published. semiotics writes the warn
 | TLS mode | Function |
 | --- | --- |
 | `off` (default) | semiotics serves only HTTP. Put a reverse proxy in front of it for TLS, for example Caddy, Traefik, or nginx. |
-| `acme` (milestone M3) | semiotics gets a certificate for `SEMIOTICS_DOMAIN` from Let's Encrypt. It serves HTTPS on port 8443 and HTTP on port 8080. HTTP requests get a `308` redirect to HTTPS, except ACME challenges. Map host port 80 to 8080 and host port 443 to 8443. |
+| `acme` | semiotics gets a certificate for `SEMIOTICS_DOMAIN` from Let's Encrypt. It serves HTTPS on port 8443 and HTTP on port 8080. HTTP requests get a `308` redirect to HTTPS, except ACME challenges and the health checks. Map host port 80 to 8080 and host port 443 to 8443. |
+
+TLS mode `acme` has these requirements:
+
+- **TLS-1** semiotics gets the certificate from the ACME server at `SEMIOTICS_ACME_DIRECTORY`. It accepts the terms of service of the ACME server. It keeps the account key and the certificates in `/data/acme/`. It renews the certificate automatically, 30 days before the certificate expires.
+- **TLS-2** semiotics serves HTTPS on `SEMIOTICS_TLS_PORT` and HTTP on `SEMIOTICS_PORT`, on all addresses (HTTP-1). HTTPS supports TLS 1.2, TLS 1.3, and HTTP/2.
+- **TLS-3** An HTTP request gets a `308` redirect to `https://<SEMIOTICS_DOMAIN><path>`, with the query. These requests are the exceptions: ACME `http-01` challenges (`/.well-known/acme-challenge/`), `/_semiotics/health`, and `/_semiotics/ready`. (Reason: the container health check uses HTTP.)
+- **TLS-4** semiotics answers the challenge types `http-01` (on the HTTP port) and `tls-alpn-01` (on the HTTPS port). The ACME server must reach the host ports 80 and 443.
+- **TLS-5** semiotics has a certificate only for `SEMIOTICS_DOMAIN`. A TLS handshake for a different server name, or without a server name, fails. semiotics does not ask the ACME server for other names.
+- **TLS-6** semiotics asks for the certificate at the start, before the first visitor. After a failed request, semiotics does not send a new request for 1 min. The time doubles after each failure, to a maximum of 1 h. A successful request resets the time. (Reason: an ACME server limits the number of failed requests.)
+- **TLS-7** The status endpoint shows the state of the certificate (section 15.4). semiotics writes a log line with the component `tls` for each new certificate and for each failed request.
+
+> **Note:** Before you use the Let's Encrypt production server, make sure that the DNS record of the domain points to the server, and that the host ports 80 and 443 are open. For tests, set `SEMIOTICS_ACME_DIRECTORY` to the staging server `https://acme-staging-v02.api.letsencrypt.org/directory`.
 
 ### 15.2 Requests
 
@@ -1066,7 +1086,7 @@ A file that is larger than its limit is not published. semiotics writes the warn
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
 | `X-Frame-Options` | `SAMEORIGIN` |
 | `Content-Security-Policy` | `SEMIOTICS_CSP`. If it has no value, the `csp` value of the theme. |
-| `Strict-Transport-Security` | `max-age=31536000`. Only in TLS mode `acme`. |
+| `Strict-Transport-Security` | `max-age=31536000`. Only for HTTPS responses in TLS mode `acme`. |
 
 - **HTTP-9** SVG attachments also get `Content-Security-Policy: script-src 'none'`. (Reason: an SVG file can contain scripts.)
 
@@ -1113,9 +1133,16 @@ Example status response:
     "warnings": [
       { "code": "W-LINK-UNRESOLVED", "path": "Projects/Ideas.md", "line": 14, "message": "no file for [[Roadmap]]" }
     ]
+  },
+  "tls": {
+    "mode": "acme",
+    "domain": "notes.example.com",
+    "not_after": "2027-03-19T21:20:00Z"
   }
 }
 ```
+
+The `tls` object is only in TLS mode `acme`. `not_after` is the expiry time of the certificate. If the last certificate request failed, `last_error` gives the cause.
 
 ---
 
@@ -1127,7 +1154,7 @@ Example status response:
 - **OPS-2** The process runs as the user ID 65532 and the group ID 65532. It does not run as root.
 - **OPS-3** The container must work with a read-only root file system (`--read-only`), with writable `/data` and `/tmp`, and without Linux capabilities (`--cap-drop ALL`).
 - **OPS-4** The image should not contain a shell or a package manager.
-- **OPS-5** The image has `EXPOSE 8080` and a `HEALTHCHECK` that runs `semiotics healthcheck`.
+- **OPS-5** The image has `EXPOSE 8080 8443` and a `HEALTHCHECK` that runs `semiotics healthcheck`. Port 8443 is only for TLS mode `acme`.
 - **OPS-6** semiotics sends no telemetry. It connects only to the Git host and, in TLS mode `acme`, to the ACME server.
 
 The user ID 65532 must be able to write to `/data`. A new named Docker volume gets the correct owner from the image. For a bind mount, run `sudo chown -R 65532:65532 <host folder>`. The SSH key file must also be readable by user ID 65532.
@@ -1149,7 +1176,7 @@ The user ID 65532 must be able to write to `/data`. A new named Docker volume ge
 - **LOG-2** Each line has these items:
   - The time (RFC 3339, UTC).
   - The level.
-  - The component: `config`, `sync`, `build`, `http`, or `webhook`.
+  - The component: `config`, `sync`, `build`, `http`, `webhook`, or `tls`.
   - A message.
   - Event fields, for example `build_id`, `commit`, `duration_ms`, `path`, and `code`.
 - **LOG-3** semiotics writes a line at the start and at the end of each sync and each build. The line at the end gives the result and the duration. semiotics writes one line for each warning.
@@ -1170,7 +1197,7 @@ Text format example:
 | `semiotics serve` | Default command of the image. Runs the full service. |
 | `semiotics build --source <dir> --out <dir> [--domain <d>] [--strict]` | Makes one build from a local folder. No Git remote, no server. Writes `site/` and `manifest.json` into `--out`. |
 | `semiotics check --source <dir> [--strict]` | Does a build without output files. Writes all warnings and errors. |
-| `semiotics preview --source <dir> [--port <p>]` | Serves a local folder. Makes a new build when a file changes. (Milestone M3.) |
+| `semiotics preview --source <dir> [--port <p>] [--host <addr>]` | Serves a local folder. Makes a new build when a file changes (section 16.6). |
 | `semiotics healthcheck` | Exits with 0 if `/_semiotics/health` returns `200`. |
 | `semiotics version` | Writes the version. |
 
@@ -1183,6 +1210,18 @@ Text format example:
 | 2 | Configuration error or usage error. |
 
 To check notes in CI before a merge, use `semiotics check` (section 19.7).
+
+### 16.6 Preview
+
+`semiotics preview` shows the site while you write. It uses the same publish rules, the same theme, and the same build as `serve`. It needs no Git remote and no volume.
+
+- **PREV-1** `preview` makes a build at the start. Then it scans the source folder and the theme folder each 1 s. A change of a file name, a file size, or a modification time starts a new build. In the source folder, `preview` does not scan files and folders with a name that starts with `.` (section 9.1). (Reason: Obsidian writes `.obsidian/workspace.json` frequently.)
+- **PREV-2** If a build fails, the previous build stays in the preview. `preview` writes the errors to the log, and the open pages show the errors.
+- **PREV-3** `preview` adds the script `/_semiotics/preview.js` before `</body>` of each HTML page. When a new build becomes live, the page loads again. The script obeys the CSP of the built-in theme.
+- **PREV-4** `preview` listens on `127.0.0.1` by default, because a preview can show drafts. `--host` sets a different address. In a container, use `--host 0.0.0.0`. The default port is `SEMIOTICS_PORT`.
+- **PREV-5** Absolute URLs (for example in the feed) use `http://localhost:<port>`, unless `SEMIOTICS_DOMAIN` has a value.
+- **PREV-6** `preview` writes its build outputs to a temporary folder in `/tmp`, and deletes the folder when it stops. It never writes to the source folder. It does not write compressed copies.
+- **PREV-7** `preview` stops with exit code 0 at `SIGINT` or `SIGTERM`. If it cannot listen on the address, it stops with exit code 2.
 
 ---
 
@@ -1212,7 +1251,7 @@ Give push access to the repository only to people that you trust with the site.
 - **SEC-7** The YAML parser must limit alias expansion and document size (section 14.6).
 - **SEC-8** Private content obeys PUB-5, PUB-6, LINK-6, EMB-8, TAG-4, and BLD-2.
 - **SEC-9** The process obeys OPS-2 and OPS-3.
-- **SEC-10** Release images should have a Sigstore signature and an SBOM. (Milestone M3.)
+- **SEC-10** Release images should have a Sigstore signature and an SBOM. The release workflow signs the digest of each image index with a keyless Sigstore signature (the identity is the release workflow of the repository). Each image index has an SPDX SBOM and a SLSA provenance attestation for each platform. Section 19.10 shows how to verify them.
 
 ---
 
@@ -1454,6 +1493,56 @@ jobs:
           ghcr.io/loganrf/semiotics:1 check --source /src --strict
 ```
 
+### 19.8 TLS mode `acme` without a reverse proxy
+
+```sh
+docker run -d --name semiotics --restart unless-stopped \
+  -p 80:8080 -p 443:8443 \
+  -v semiotics-data:/data \
+  -v /srv/semiotics/deploy_key:/run/secrets/semiotics_ssh_key:ro \
+  -e SEMIOTICS_DOMAIN=notes.example.com \
+  -e SEMIOTICS_REPO_URL=git@github.com:example/notes.git \
+  -e SEMIOTICS_TLS_MODE=acme \
+  -e SEMIOTICS_ACME_EMAIL=owner@example.com \
+  ghcr.io/loganrf/semiotics:1
+```
+
+Keep the volume: it holds the certificate. Without it, semiotics asks for a new certificate at each start, and the ACME server can refuse because of its rate limits.
+
+### 19.9 Preview a vault
+
+With the binary:
+
+```sh
+semiotics preview --source ~/notes
+```
+
+With the image:
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 -v ~/notes:/src:ro \
+  ghcr.io/loganrf/semiotics:1 preview --source /src --host 0.0.0.0
+```
+
+Then open `http://localhost:8080/`.
+
+### 19.10 Verify a release image
+
+Verify the signature with cosign 2 or later:
+
+```sh
+cosign verify ghcr.io/loganrf/semiotics:1.1.0 \
+  --certificate-identity-regexp '^https://github\.com/loganrf/semiotics/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Show the SBOM and the provenance:
+
+```sh
+docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ json .Provenance }}'
+```
+
 ---
 
 ## 20. Acceptance tests
@@ -1480,6 +1569,10 @@ jobs:
 | AT-18 | DEF-3 | Run axe-core on the built-in theme with the test notes. | No WCAG 2.2 AA violations. |
 | AT-19 | Section 18.1 | Run the performance tests on the reference host with generated notes. | All targets are met. |
 | AT-20 | STAT-1 | Call `/_semiotics/status` with no admin token set, with a wrong token, and with the correct token. | `404`, `401`, and `200` with JSON. |
+| AT-21 | TLS-1 to TLS-7 | Start in TLS mode `acme` with a test ACME server (for example Pebble). Request a page over HTTPS and over HTTP. Restart the container with the volume. | HTTPS gives `200` with HTTP/2 and HSTS. HTTP gives `308` to the HTTPS URL. `/_semiotics/health` over HTTP gives `200`. After the restart, semiotics does not order a new certificate. |
+| AT-22 | PREV-1 to PREV-3 | Run `preview`. Open a page. Change the note, then add a `semiotics.yml` that is not valid, then remove it. | The page loads again with the new text. The page shows the `E-CONFIG` error and keeps the previous content. The error goes away after the repair. |
+| AT-23 | EMB-3 | Embed a JPEG with EXIF orientation 6, a WebP, and an AVIF, with and without a width. | Each `img` has the `width` and `height` of the image as the browser shows it. With only a width, the height agrees with the aspect ratio. |
+| AT-24 | SEC-10 | Run the commands of section 19.10 on a release image. | `cosign verify` succeeds. The SBOM and the provenance show for each platform. |
 
 The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of these locations:
 
@@ -1520,13 +1613,21 @@ The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of the
 - Compression.
 - All acceptance tests pass.
 
-### M3: after v1.0
+### M3: v1.1
 
-- TLS mode `acme`.
-- `preview` command.
+- TLS mode `acme` (TLS-1 to TLS-7).
+- `preview` command (PREV-1 to PREV-7).
 - Image sizes (EMB-3).
-- Signed images and SBOM.
-- Candidates: graph view, incremental builds, Git LFS.
+- Signed images and SBOM (SEC-10).
+- AT-21 to AT-24 pass.
+
+### Candidates for a later milestone
+
+These items need a specification before work starts.
+
+- Graph view.
+- Incremental builds.
+- Git LFS (decision D6).
 
 ---
 
@@ -1558,7 +1659,9 @@ These notes are suggestions for a Go implementation (decision D1). They are not 
 - **Dates:** read the history one time, from the tip to the first commit. Do not run one Git command for each file.
 - **Attachments:** if an attachment has the same content hash as in the previous build output, make a hard link. Do not copy it again.
 - **Compression:** keep compressed files by content hash, and use them again in the next build. Use a medium Brotli level for speed.
-- **ACME:** `golang.org/x/crypto/acme/autocert` or `github.com/caddyserver/certmagic`.
+- **ACME:** `golang.org/x/crypto/acme/autocert` or `github.com/caddyserver/certmagic`. autocert also keeps a failed request for 1 min. TLS-6 adds a longer backoff over it.
+- **Preview:** scan the file names, sizes, and modification times. Do not use file system events. (Reason: events are not reliable on Docker bind mounts from macOS and Windows, and on network file systems.) A scan of 10,000 files took 23 ms on a Linux container with 4 vCPU.
+- **Image sizes:** read the headers in the process. Do not decode the image. The standard library reads PNG, JPEG, and GIF headers. WebP, AVIF, and BMP headers are short and easy to read without a library.
 - **Base image:** `gcr.io/distroless/static-debian12:nonroot`. Its user ID is 65532 (OPS-2).
 - **Memory:** a build of 10,000 notes keeps about 400 MB of live data. Without a limit, the Go garbage collector lets the process grow to more than 1 GiB. The image sets `GOMEMLIMIT=768MiB`.
 - **`file://` URLs:** go-git starts the `git` binary for `file://` URLs. The image has no `git` binary, so semiotics serves `file://` URLs with the go-git server in the process.

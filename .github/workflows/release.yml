@@ -1,6 +1,8 @@
 name: Release
 
 # Push a tag vX.Y.Z to publish ghcr.io/loganrf/semiotics (spec OPS-1).
+# Each image has an SBOM, a provenance attestation, and a Sigstore signature
+# (spec SEC-10). README.md tells how to verify them.
 on:
   push:
     tags: ["v*.*.*"]
@@ -8,6 +10,7 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write # keyless signature with the GitHub OIDC token
 
 jobs:
   image:
@@ -19,6 +22,7 @@ jobs:
           go-version-file: go.mod
       - run: go test ./...
       - uses: docker/setup-buildx-action@v3
+      - uses: sigstore/cosign-installer@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -34,11 +38,29 @@ jobs:
             type=semver,pattern={{major}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       # The final stage has no RUN step, so arm64 needs no emulation.
-      - uses: docker/build-push-action@v6
+      # BuildKit adds an SPDX SBOM and a SLSA provenance attestation to the
+      # image index.
+      - id: build
+        uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          sbom: true
+          provenance: mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: VERSION=${{ steps.meta.outputs.version }}
+      # Sign the digest of the image index, not a tag. The index refers to the
+      # SBOM and the provenance, so the signature also covers them.
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/loganrf/semiotics@${DIGEST}"
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: >
+          cosign verify "ghcr.io/loganrf/semiotics@${DIGEST}"
+          --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          --certificate-oidc-issuer https://token.actions.githubusercontent.com

@@ -62,6 +62,7 @@ type output struct {
 	write bool
 	mu    sync.Mutex
 	files map[string]FileInfo
+	prev  map[string]FileInfo // files of Input.Previous
 }
 
 func (o *output) fsPath(urlPath string) string {
@@ -94,13 +95,34 @@ func (o *output) copy(urlPath, src string) error {
 	}
 	defer in.Close()
 	h := sha256.New()
-	if !o.write {
+	old, hasOld := o.prev[urlPath]
+	if !o.write || hasOld {
 		n, err := io.Copy(h, in)
 		if err != nil {
 			return err
 		}
-		o.record(urlPath, h.Sum(nil), n)
-		return nil
+		sum := h.Sum(nil)
+		if !o.write {
+			o.record(urlPath, sum, n)
+			return nil
+		}
+		// The same content as in the previous build: make a hard link
+		// (Appendix A). If the link fails, copy the file.
+		if hex.EncodeToString(sum[:8]) == old.Hash && n == old.Size {
+			oldPath := filepath.Join(o.b.in.Previous, SiteDir, filepath.FromSlash(strings.TrimPrefix(urlPath, "/")))
+			p := o.fsPath(urlPath)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			if st, err := os.Stat(oldPath); err == nil && st.Size() == n && os.Link(oldPath, p) == nil {
+				o.record(urlPath, sum, n)
+				return nil
+			}
+		}
+		if _, err := in.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		h.Reset()
 	}
 	p := o.fsPath(urlPath)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -131,6 +153,11 @@ func pageFile(u string) string {
 // writeOutput renders the pages with the theme and writes all files.
 func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	o := &output{b: b, write: b.in.Write, files: map[string]FileInfo{}}
+	if o.write && b.in.Previous != "" {
+		if m, err := ReadManifest(b.in.Previous); err == nil {
+			o.prev = m.Files
+		}
+	}
 	if o.write {
 		if err := os.MkdirAll(filepath.Join(b.in.OutDir, SiteDir), 0o755); err != nil {
 			b.fail("E-IO", "", 0, "%v", err)
@@ -279,7 +306,7 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	if len(b.errors) > 0 {
 		return
 	}
-	if o.write {
+	if o.write && !b.in.NoCompress {
 		o.compress()
 	}
 

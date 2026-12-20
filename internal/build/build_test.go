@@ -282,3 +282,81 @@ func TestBuiltinTreeLimit(t *testing.T) {
 		t.Errorf("page x: the tree does not open only the path of the page")
 	}
 }
+
+// TestImageSizes checks EMB-3 through a full build.
+func TestImageSizes(t *testing.T) {
+	repo := t.TempDir()
+	// A WebP header (VP8X) for a 400 x 300 canvas.
+	webp := "RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x8f\x01\x00\x2b\x01\x00"
+	write(t, repo, "Assets/photo.webp", webp)
+	write(t, repo, "Assets/broken.webp", "RIFF")
+	write(t, repo, "Note.md", strings.Join([]string{
+		"A ![[photo.webp]]", "B ![[photo.webp|200]]", "C ![[photo.webp|Alt|50x60]]",
+		"D ![Text](Assets/photo.webp)", "E ![[broken.webp|120]]",
+	}, "\n\n"))
+	res, out := runBuild(t, repo, nil)
+	if !res.OK() {
+		t.Fatal(res.Errors)
+	}
+	page := readOut(t, out, "/note/index.html")
+	for _, want := range []string{
+		`A <img src="/assets/photo.webp" alt="" width="400" height="300"`,
+		`B <img src="/assets/photo.webp" alt="" width="200" height="150"`,
+		`C <img src="/assets/photo.webp" alt="Alt" width="50" height="60"`,
+		`D <img src="/assets/photo.webp" alt="Text" width="400" height="300"`,
+		`E <img src="/assets/broken.webp" alt="" width="120" loading="lazy"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page does not contain %q:\n%s", want, page)
+		}
+	}
+}
+
+// TestHardLinks checks that an attachment with the same content as in the
+// previous build output is a hard link, and that a changed attachment is a
+// new file.
+func TestHardLinks(t *testing.T) {
+	repo := t.TempDir()
+	write(t, repo, "Note.md", "![[same.png]] ![[changed.png]]")
+	write(t, repo, "same.png", "same content")
+	write(t, repo, "changed.png", "old content")
+	env := &config.Env{Domain: "notes.example.com", Scheme: "https", ThemePath: testTheme(t)}
+	first := t.TempDir()
+	if res := Run(Input{RepoRoot: repo, Env: env, BuildID: "a", OutDir: first, Write: true, NoCompress: true}); !res.OK() {
+		t.Fatal(res.Errors)
+	}
+	write(t, repo, "changed.png", "new content")
+	second := t.TempDir()
+	res := Run(Input{RepoRoot: repo, Env: env, BuildID: "b", OutDir: second, Write: true, Previous: first, NoCompress: true})
+	if !res.OK() {
+		t.Fatal(res.Errors)
+	}
+	stat := func(dir, name string) os.FileInfo {
+		st, err := os.Stat(filepath.Join(dir, SiteDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if !os.SameFile(stat(first, "same.png"), stat(second, "same.png")) {
+		t.Error("same.png is not a hard link to the previous build")
+	}
+	if os.SameFile(stat(first, "changed.png"), stat(second, "changed.png")) {
+		t.Error("changed.png is a hard link, but its content changed")
+	}
+	if got := readOut(t, second, "/changed.png"); got != "new content" {
+		t.Errorf("changed.png = %q", got)
+	}
+	if got := readOut(t, first, "/changed.png"); got != "old content" {
+		t.Errorf("the previous build changed: %q", got)
+	}
+	// NoCompress: no compressed copies.
+	if _, err := os.Stat(filepath.Join(second, CompressedDir)); !os.IsNotExist(err) {
+		t.Errorf("NoCompress wrote %s: %v", CompressedDir, err)
+	}
+	for p, fi := range res.Manifest.Files {
+		if fi.Gzip || fi.Br {
+			t.Errorf("NoCompress: %s has a compressed copy in the manifest", p)
+		}
+	}
+}
