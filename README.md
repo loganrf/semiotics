@@ -139,4 +139,4 @@ semiotics does not fetch Git submodules. Tags and attachments are not nodes in t
 
 ## License
 
-MIT. The built-in theme includes KaTeX and Mermaid, which have the MIT license, and d3-force, which has the ISC license. Their license files are in `internal/theme/builtin/static/vendor/`.
+MIT. The built-in theme includes KaTeX and Mermaid, which have the MIT license, d3-force, which has the ISC license, and the fonts Archivo and IBM Plex Mono, which have the SIL Open Font License 1.1. Their license files are in `internal/theme/builtin/static/vendor/`.
