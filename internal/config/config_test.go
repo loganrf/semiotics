@@ -86,3 +86,52 @@ func TestCleanRel(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadEnvACME(t *testing.T) {
+	base := map[string]string{
+		"SEMIOTICS_DOMAIN":     "notes.example.com",
+		"SEMIOTICS_REPO_URL":   "https://github.com/a/b.git",
+		"SEMIOTICS_TLS_MODE":   "acme",
+		"SEMIOTICS_ACME_EMAIL": "owner@example.com",
+	}
+	with := func(kv ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i < len(kv); i += 2 {
+			if kv[i+1] == "" {
+				delete(m, kv[i])
+			} else {
+				m[kv[i]] = kv[i+1]
+			}
+		}
+		return m
+	}
+	e, errs := LoadEnv(lookupMap(base), ModeServe)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if e.TLSPort != 8443 || e.ACMEDirectory != DefaultACMEDirectory {
+		t.Errorf("defaults: port %d, directory %q", e.TLSPort, e.ACMEDirectory)
+	}
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{with("SEMIOTICS_ACME_EMAIL", ""), "SEMIOTICS_ACME_EMAIL is necessary"},
+		{with("SEMIOTICS_ACME_EMAIL", "owner"), "not an email address"},
+		{with("SEMIOTICS_DOMAIN", "notes.example.com:8443"), "without a port"},
+		{with("SEMIOTICS_DOMAIN", "192.0.2.10"), "not an IP address"},
+		{with("SEMIOTICS_DOMAIN", "localhost"), "public domain name"},
+		{with("SEMIOTICS_SITE_SCHEME", "http"), "must be https"},
+		{with("SEMIOTICS_TLS_PORT", "8080"), "two different ports"},
+		{with("SEMIOTICS_TLS_PORT", "70000"), "not a valid TCP port"},
+		{with("SEMIOTICS_ACME_DIRECTORY", "http://ca.example/dir"), "must be an https URL"},
+	} {
+		_, errs := LoadEnv(lookupMap(tc.env), ModeServe)
+		if len(errs) != 1 || !strings.Contains(errs[0].Error(), tc.want) {
+			t.Errorf("env %v: errors %v, want one error with %q", tc.env, errs, tc.want)
+		}
+	}
+}

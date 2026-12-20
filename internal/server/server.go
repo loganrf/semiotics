@@ -101,6 +101,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("X-Frame-Options", "SAMEORIGIN")
+	if r.TLS != nil && s.Env != nil && s.Env.TLSMode == "acme" {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+	}
 
 	p := r.URL.Path
 	if p == "" || p[0] != '/' {

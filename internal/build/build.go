@@ -4,10 +4,6 @@ package build
 
 import (
 	"fmt"
-	"image"
-	_ "image/gif"  // image sizes (EMB-3)
-	_ "image/jpeg" // image sizes (EMB-3)
-	_ "image/png"  // image sizes (EMB-3)
 	"log/slog"
 	"os"
 	"path"
@@ -20,6 +16,7 @@ import (
 
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/content"
+	"github.com/loganrf/semiotics/internal/imagesize"
 	"github.com/loganrf/semiotics/internal/markdown"
 	"github.com/loganrf/semiotics/internal/model"
 	"github.com/loganrf/semiotics/internal/slug"
@@ -46,6 +43,13 @@ type Input struct {
 	// CacheDir keeps compressed copies by content hash between builds.
 	// Empty: no cache.
 	CacheDir string
+	// Previous is the folder of an earlier build output, for example the live
+	// build. An attachment with the same content as in that build becomes a
+	// hard link, not a copy. Empty: copy all attachments.
+	Previous string
+	// NoCompress skips the compressed copies (step 12). The preview command
+	// uses it, because the files do not go over a network.
+	NoCompress bool
 }
 
 // Result is the result of one build.
@@ -590,14 +594,11 @@ func (b *builder) ImageSize(key string) (int, int, bool) {
 		return s[0], s[1], s[0] > 0
 	}
 	b.mu.Unlock()
+	// EMB-3: the size from the file header, as the browser shows it.
 	w, h := 0, 0
-	switch strings.ToLower(path.Ext(key)) {
-	case ".png", ".jpg", ".jpeg", ".gif":
-		if f, err := os.Open(filepath.Join(b.in.RepoRoot, filepath.FromSlash(key))); err == nil {
-			if c, _, err := image.DecodeConfig(f); err == nil {
-				w, h = c.Width, c.Height
-			}
-			f.Close()
+	if imagesize.Supported(key) {
+		if s, ok := imagesize.File(filepath.Join(b.in.RepoRoot, filepath.FromSlash(key))); ok {
+			w, h = s.Width, s.Height
 		}
 	}
 	b.mu.Lock()

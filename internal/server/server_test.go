@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -350,4 +351,24 @@ func TestChooseEncoding(t *testing.T) {
 		}
 	}
 	_ = http.StatusOK
+}
+
+func TestHSTS(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		tls  bool
+		want bool
+	}{{"acme", true, true}, {"acme", false, false}, {"off", true, false}} {
+		s := &Server{Env: &config.Env{TLSMode: tc.mode}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		req := httptest.NewRequest("GET", "/_semiotics/health", nil)
+		if tc.tls {
+			req.TLS = &tls.ConnectionState{}
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		got := rec.Header().Get("Strict-Transport-Security") == "max-age=31536000"
+		if got != tc.want {
+			t.Errorf("mode %s, TLS %v: HSTS %v", tc.mode, tc.tls, got)
+		}
+	}
 }

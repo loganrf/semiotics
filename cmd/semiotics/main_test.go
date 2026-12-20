@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,6 +15,13 @@ func TestCLI(t *testing.T) {
 	os.WriteFile(filepath.Join(src, "index.md"), []byte("# Home\n\nSee [[Missing]].\n"), 0o644)
 	os.WriteFile(filepath.Join(src, "a.md"), []byte("A\n"), 0o644)
 	out := filepath.Join(t.TempDir(), "out")
+	// A port that is in use.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	busy := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
 	cases := []struct {
 		args []string
@@ -20,7 +29,11 @@ func TestCLI(t *testing.T) {
 	}{
 		{[]string{"version"}, 0},
 		{[]string{"nope"}, 2},
-		{[]string{"preview", "--source", src}, 2},
+		{[]string{"preview"}, 2},
+		{[]string{"preview", "--source", filepath.Join(src, "missing")}, 2},
+		{[]string{"preview", "--source", src, "--port", "70000"}, 2},
+		{[]string{"preview", "--source", src, "--nope"}, 2},
+		{[]string{"preview", "--source", src, "--host", "127.0.0.1", "--port", busy}, 2}, // PREV-7
 		{[]string{"check"}, 2},
 		{[]string{"check", "--source", filepath.Join(src, "missing")}, 2},
 		{[]string{"build", "--source", src}, 2},

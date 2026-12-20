@@ -28,7 +28,8 @@ USER 65532:65532
 # (spec section 18.1). Change it with -e GOMEMLIMIT=<value>.
 ENV GOMEMLIMIT=768MiB
 VOLUME ["/data"]
-EXPOSE 8080
+# 8080: HTTP. 8443: HTTPS, only in TLS mode acme.
+EXPOSE 8080 8443
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/semiotics", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/semiotics"]
