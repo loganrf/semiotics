@@ -1,0 +1,31 @@
+{{- /* Graph view (section 12.7). The area shows only with JavaScript
+       (GRAPH-8): main.js removes "hidden", and loads the graph script when
+       the area is visible (GRAPH-6). On the graph page it shows all notes.
+       On a note page it shows the notes near the note (GRAPH-5). */ -}}
+{{- if .Site.GraphDataURL }}
+{{- $local := ne .Page.Kind "graph" }}
+<section class="graph{{ if $local }} graph-local{{ else }} graph-global{{ end }}" hidden data-graph
+  data-mode="{{ if $local }}local{{ else }}global{{ end }}"
+  data-src="{{ .Site.GraphDataURL }}"
+  data-current="{{ .Page.URL }}"
+  data-depth="{{ .Site.GraphDepth }}"
+  data-scripts="{{ asset "js/graph.js" }}"
+  data-worker="{{ asset "js/graph-worker.js" }}"
+  data-d3="{{ asset "vendor/d3-force/d3-force.bundle.min.js" }}"
+  aria-labelledby="graph-title">
+<div class="graph-head">
+<h2 id="graph-title">{{ if $local }}Graph{{ else }}All notes and links{{ end }}</h2>
+<div class="graph-controls">
+<button type="button" data-graph-zoom="1.25" aria-label="Zoom in">+</button>
+<button type="button" data-graph-zoom="0.8" aria-label="Zoom out">&minus;</button>
+<button type="button" data-graph-zoom="fit" aria-label="Show all nodes">&#x2922;</button>
+{{- if $local }}
+<a class="graph-open" href="{{ .Site.GraphURL }}">Open the full graph</a>
+{{- end }}
+</div>
+</div>
+<canvas tabindex="0" aria-describedby="graph-help" aria-label="{{ if $local }}Graph of the notes near this page{{ else }}Graph of all notes{{ end }}"></canvas>
+<p id="graph-help" class="graph-help">Arrow keys select a note. Enter opens it. Shift and arrow keys move the graph. Plus and minus zoom.</p>
+<p class="graph-status" aria-live="polite"></p>
+</section>
+{{- end }}

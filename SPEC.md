@@ -842,7 +842,7 @@ The graph view shows the published notes as nodes, and the links between them as
 - **GRAPH-6** The built-in theme loads `graph.json` and the graph script only when the graph area is visible for the first time. (Reason: DEF-6.) The graph script is a local file (DEF-5). It is 40 KB or less after compression.
 - **GRAPH-7** A visitor can move and zoom the graph with a mouse, with touch, and with the keyboard. A click on a node, or `Enter` on a node, opens the note. The node of the current note has a different color.
 - **GRAPH-8** The graph is an addition to the page, not the only way to get its data. The note page shows the links of the note as text (`.Page.Outlinks` and `.Page.Backlinks`). The graph page has a text alternative that tells that the folder pages and the tag pages list the same notes. With JavaScript off, the graph area does not show.
-- **GRAPH-9** The global graph should show 5,000 nodes and 20,000 edges in 3 s or less on a current laptop, and then move at 30 frames each second or more.
+- **GRAPH-9** The global graph should show 5,000 nodes and 20,000 edges in 3 s or less on a current laptop, and then move at 30 frames each second or more. The built-in theme calculates the layout in a Web Worker, so that the page stays responsive while the layout changes.
 
 ---
 
@@ -914,6 +914,8 @@ The root value of each template has two fields: `.Site` and `.Page`.
 | `Params` | map | `theme.yml` params, with `theme.params` values over them. |
 | `Features` | map of bool | Values of `features`. |
 | `CustomCSS` | string | URL of the custom CSS file, or empty. |
+| `GraphURL`, `GraphDataURL` | string | URL of the global graph page and of `graph.json`. Empty with `features.graph: false`. Added in v1.2. |
+| `GraphDepth` | int | `graph.depth`. Added in v1.2. |
 | `Build` | Build | `.ID`, `.Commit` (full SHA), `.Time`, `.Version` (semiotics version). |
 
 **`.Page`**

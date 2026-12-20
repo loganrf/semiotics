@@ -1,0 +1,11 @@
+{{- /* Notes that this page links to: the text alternative of the graph (GRAPH-8). */ -}}
+{{- if .Site.GraphDataURL }}{{ with .Page.Outlinks }}
+<section class="backlinks outlinks">
+<h2>Links from this page</h2>
+<ul class="page-list">
+{{- range . }}
+{{ template "partials/page-item.html" . }}
+{{- end }}
+</ul>
+</section>
+{{- end }}{{ end }}

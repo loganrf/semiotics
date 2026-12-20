@@ -245,6 +245,12 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 			Breadcrumbs: []model.Link{{Title: site.Home.Title, URL: "/"}, {Title: "Tags", URL: b.tagsPrefix()}, {Title: "#" + tg.Title, URL: tg.URL}}}
 		jobs = append(jobs, job{"tag", p, pageFile(tg.URL)})
 	}
+	if b.cfg.Features["graph"] {
+		gp := &model.Page{Kind: "graph", Title: "Graph", URL: b.graphPrefix(), Permalink: b.abs(b.graphPrefix()),
+			Params: map[string]any{}, NoIndex: !b.cfg.Indexing,
+			Breadcrumbs: []model.Link{{Title: site.Home.Title, URL: "/"}, {Title: "Graph", URL: b.graphPrefix()}}}
+		jobs = append(jobs, job{"graph", gp, pageFile(gp.URL)})
+	}
 	notFound := &model.Page{Kind: "404", Title: "Page not found", URL: "/404.html",
 		Params: map[string]any{}, NoIndex: true}
 	jobs = append(jobs, job{"404", notFound, "/404.html"})
@@ -315,6 +321,11 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	}
 	if b.cfg.Features["search"] {
 		if err := o.bytes("/_semiotics/search.json", b.searchIndex()); err != nil {
+			b.fail("E-IO", "", 0, "%v", err)
+		}
+	}
+	if b.cfg.Features["graph"] {
+		if err := o.bytes("/_semiotics/graph.json", b.graphData()); err != nil {
 			b.fail("E-IO", "", 0, "%v", err)
 		}
 	}

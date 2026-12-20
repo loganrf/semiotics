@@ -137,6 +137,7 @@ type builder struct {
 	lfsUsed       map[string]bool   // OIDs
 	lfsDownloaded int
 
+	edges         [][2]int // graph edges: indexes in order (GRAPH-1)
 	cacheUsed     map[string]bool
 	cacheErr      sync.Once
 	notesRendered int
@@ -402,6 +403,8 @@ func (b *builder) makeFolders() {
 
 func (b *builder) tagsPrefix() string { return "/" + b.cfg.TagsPath + "/" }
 
+func (b *builder) graphPrefix() string { return "/" + b.cfg.GraphPath + "/" }
+
 func (b *builder) tagURL(name string) string {
 	var segs []string
 	for _, s := range strings.Split(strings.Trim(name, "/"), "/") {
@@ -517,6 +520,9 @@ func (b *builder) assignURLs() {
 		return false
 	}
 	reserved := []string{"/_theme/", "/_semiotics/", b.tagsPrefix()}
+	if b.cfg.Features["graph"] {
+		reserved = append(reserved, b.graphPrefix())
+	}
 	reservedFiles := map[string]bool{"/feed.xml": true, "/sitemap.xml": true, "/robots.txt": true, "/404.html": true, "/index.html": true}
 	for _, c := range claims {
 		bad := reservedFiles[c.url]
@@ -529,6 +535,9 @@ func (b *builder) assignURLs() {
 			fix := "rename the file or the folder"
 			if strings.HasPrefix(c.url, b.tagsPrefix()) {
 				fix += ", or set urls.tags_path in semiotics.yml"
+			}
+			if b.cfg.Features["graph"] && strings.HasPrefix(c.url+"/", b.graphPrefix()) {
+				fix += ", or set graph.path or features.graph: false in semiotics.yml"
 			}
 			b.fail("E-ROUTE", c.label, 0, "the URL %s is reserved (URL-4): %s", c.url, fix)
 			continue

@@ -153,6 +153,11 @@ func (b *builder) makeSite() *model.Site {
 	if b.cfg.Features["feed"] {
 		site.FeedURL = "/feed.xml"
 	}
+	if b.cfg.Features["graph"] {
+		site.GraphURL = b.graphPrefix()
+		site.GraphDataURL = "/_semiotics/graph.json"
+		site.GraphDepth = b.cfg.GraphDepth
+	}
 
 	for _, ns := range b.order {
 		ns.page = b.notePage(ns)
@@ -258,9 +263,14 @@ func (b *builder) makeSite() *model.Site {
 	return site
 }
 
-// backlinks applies PAGE-1.
+// backlinks applies PAGE-1. It also makes the outlinks and the graph edges
+// (GRAPH-1, GRAPH-2).
 func (b *builder) backlinks() {
 	seen := map[[2]*noteState]bool{}
+	id := map[*noteState]int{}
+	for i, ns := range b.order {
+		id[ns] = i
+	}
 	for _, src := range b.order {
 		for _, l := range src.doc.Links {
 			kind := l.Kind
@@ -274,11 +284,14 @@ func (b *builder) backlinks() {
 			}
 			seen[[2]*noteState{src, dst}] = true
 			dst.page.Backlinks = append(dst.page.Backlinks, src.page)
+			src.page.Outlinks = append(src.page.Outlinks, dst.page)
+			b.edges = append(b.edges, [2]int{id[src], id[dst]})
 		}
 	}
 	for _, ns := range b.order {
-		bl := ns.page.Backlinks
-		sort.SliceStable(bl, func(i, j int) bool { return naturalLess(bl[i].Title, bl[j].Title) })
+		for _, l := range [][]*model.Page{ns.page.Backlinks, ns.page.Outlinks} {
+			sort.SliceStable(l, func(i, j int) bool { return naturalLess(l[i].Title, l[j].Title) })
+		}
 	}
 }
 
