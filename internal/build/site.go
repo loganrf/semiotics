@@ -37,6 +37,17 @@ func (b *builder) siteTitle() string {
 	return b.in.Env.Domain
 }
 
+// imageTarget returns the attachment path of an image property, or "" for
+// a URL.
+func imageTarget(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || strings.Contains(p, "://") {
+		return ""
+	}
+	p = strings.TrimPrefix(p, "!")
+	return strings.TrimSuffix(strings.TrimPrefix(p, "[["), "]]")
+}
+
 // imageURL resolves an image property: a URL, or an attachment path.
 func (b *builder) imageURL(from, p string) string {
 	p = strings.TrimSpace(p)
@@ -46,8 +57,7 @@ func (b *builder) imageURL(from, p string) string {
 	if strings.Contains(p, "://") {
 		return p
 	}
-	p = strings.TrimPrefix(p, "!")
-	p = strings.TrimSuffix(strings.TrimPrefix(p, "[["), "]]")
+	p = imageTarget(p)
 	var r markdown.Resolution
 	if from == "" {
 		if e := b.idx.byKey[p]; e != nil && !e.note {

@@ -20,6 +20,7 @@ import (
 	"github.com/loganrf/semiotics/internal/build"
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/gitsync"
+	"github.com/loganrf/semiotics/internal/lfs"
 	"github.com/loganrf/semiotics/internal/server"
 	"github.com/loganrf/semiotics/internal/service"
 )
@@ -87,6 +88,7 @@ type previewer struct {
 	srv   *server.Server
 	rl    *reloader
 	dates *gitsync.Dates
+	lfs   *lfs.Fetcher
 }
 
 func (p *previewer) liveID() string {
@@ -135,6 +137,13 @@ func (p *previewer) build(ctx context.Context) {
 		Write:      true,
 		Logger:     p.o.Log,
 		NoCompress: true,
+		Ctx:        ctx,
+	}
+	if p.o.Env.GitLFS {
+		if p.lfs == nil {
+			p.lfs = lfs.LocalFetcher(p.o.Source) // LFS-11: no network
+		}
+		in.LFS = p.lfs
 	}
 	// DATE-3: dates come from Git only if the source is in a Git working tree.
 	if err := p.dates.Update(ctx, p.o.Source); err == nil {

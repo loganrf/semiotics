@@ -25,6 +25,7 @@ import (
 	"github.com/loganrf/semiotics/internal/certs"
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/gitsync"
+	"github.com/loganrf/semiotics/internal/lfs"
 	"github.com/loganrf/semiotics/internal/logging"
 	"github.com/loganrf/semiotics/internal/preview"
 	"github.com/loganrf/semiotics/internal/server"
@@ -281,6 +282,9 @@ func localBuild(args []string, write bool, stdout, stderr io.Writer) int {
 	}
 
 	in := build.Input{RepoRoot: src, Env: env, Write: write, Logger: log, BuildKey: "local"}
+	if env.GitLFS {
+		in.LFS = lfs.LocalFetcher(src) // LFS-11: no network
+	}
 	// DATE-3: dates come from Git only if the source is in a Git working tree.
 	dates := gitsync.NewDates()
 	if err := dates.Update(context.Background(), src); err == nil {

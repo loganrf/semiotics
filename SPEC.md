@@ -405,7 +405,7 @@ Use a credential that can only read one repository, for example a deploy key or 
 
 Git LFS keeps large files, for example images, on a separate server. The repository holds a small pointer file in place of each large file. The pointer gives the SHA-256 hash (`oid`) and the size of the object.
 
-- **LFS-1** With `SEMIOTICS_GIT_LFS=on`, semiotics must get the LFS object of each pointer file that it publishes. It publishes the object content in place of the pointer. It does not get the object of a file that it does not publish. (Reason: less data, and private files stay on the LFS server.)
+- **LFS-1** With `SEMIOTICS_GIT_LFS=on`, semiotics must get the LFS object of each pointer file that it publishes. It publishes the object content in place of the pointer. It does not get the object of an attachment that it does not publish. (Reason: less data, and private files stay on the LFS server.) For a note, semiotics gets the object to apply the publish rules.
 - **LFS-2** semiotics must not use the `git-lfs` binary or a Git filter driver (SYNC-7). It reads the pointer files and uses the Git LFS batch API (download operation, `basic` transfer) directly.
 - **LFS-3** The LFS server URL is `SEMIOTICS_LFS_URL`. If it has no value, semiotics uses the default of the Git LFS specification for the repository URL. Example: `https://host/owner/repo.git/info/lfs`. semiotics does not read `.lfsconfig` from the repository (decision D14).
 - **LFS-4** Authentication:
@@ -416,7 +416,7 @@ Git LFS keeps large files, for example images, on a separate server. The reposit
 - **LFS-6** The LFS server URL and each download URL must use `https://`. semiotics refuses an `http://` URL.
 - **LFS-7** semiotics must compare the SHA-256 hash and the size of each object with the pointer. If they do not agree, semiotics deletes the object, does not publish the file, and writes the warning `W-LFS`.
 - **LFS-8** semiotics checks the size in the pointer before the download. If the size is more than the attachment limit (section 14.6), semiotics does not get the object. It writes the warning `W-FILE-SIZE`.
-- **LFS-9** semiotics keeps the objects in `/data/lfs/objects/<oid[0:2]>/<oid[2:4]>/<oid>`. It does not get an object again if it is in this folder and its hash is correct. After each successful build, semiotics deletes the objects that no kept build output uses.
+- **LFS-9** semiotics keeps the objects in `/data/lfs/objects/<oid[0:2]>/<oid[2:4]>/<oid>`. semiotics checks the hash before it puts an object in this folder. It does not get an object again if it is in this folder with the correct size. After each successful build, semiotics deletes the objects that no kept build output uses.
 - **LFS-10** Errors:
   - If the LFS server is not available, authentication fails, or the server returns a `5xx` status, the build fails with the error `E-LFS`. The live build does not change (G5). semiotics tries again with the sequence of SYNC-11.
   - If the server says that an object does not exist (status `404` or `410` for the object), semiotics does not publish the file and writes the warning `W-LFS`.

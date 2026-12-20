@@ -40,6 +40,8 @@ type Manifest struct {
 	Redirects   map[string]string   `json:"redirects"`
 	Files       map[string]FileInfo `json:"files"`
 	Warnings    []Diagnostic        `json:"warnings"`
+	// LFSObjects are the OIDs of the Git LFS objects that the build uses (LFS-9).
+	LFSObjects []string `json:"lfs_objects,omitempty"`
 }
 
 // FileInfo describes one served file.
@@ -274,10 +276,16 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	}
 
 	// Attachments (PUB-4).
+	if b.in.LFS != nil && !b.fetchLFSReferenced() {
+		return
+	}
 	nAtt := 0
 	for _, a := range b.vault.Attachments {
 		if b.cfg.PublishAttachments != "all" && !b.referenced[a.Path] {
 			continue
+		}
+		if a.LFS != nil && !b.lfsDone[a.Path] {
+			continue // W-LFS, or Git LFS is off
 		}
 		nAtt++
 		if err := o.copy(b.attURL[a.Path], a.Abs); err != nil {
@@ -317,7 +325,7 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	m := &Manifest{
 		BuildID: b.in.BuildID, BuildKey: b.in.BuildKey, Commit: b.in.Commit,
 		Time: site.Build.Time, Version: version.Version,
-		Notes: len(b.order), Attachments: nAtt, Pages: len(jobs),
+		Notes: len(b.order), Attachments: nAtt, Pages: len(jobs), LFSObjects: b.lfsObjects(),
 		CSP: csp, Redirects: b.redirects, Files: o.files,
 	}
 	res.Manifest = m

@@ -42,6 +42,7 @@ The full specification is in [SPEC.md](SPEC.md).
 | `SEMIOTICS_ADMIN_TOKEN` | Turns on `/_semiotics/status`. |
 | `SEMIOTICS_TLS_MODE` | `off` (default) or `acme`. |
 | `SEMIOTICS_ACME_EMAIL` | Contact email for Let's Encrypt. Necessary for TLS mode `acme`. |
+| `SEMIOTICS_GIT_LFS` | `on` (default) gets the Git LFS objects of the published files. `off` does not publish LFS files. |
 
 Each secret also has a `_FILE` form, for example `SEMIOTICS_WEBHOOK_SECRET_FILE`. SPEC.md, section 6 lists all variables. Put site options, such as the title and the publish rules, in `semiotics.yml` at the root of the repository (SPEC.md, section 6.4).
 
@@ -125,6 +126,7 @@ docker build -t semiotics .
 | `internal/gitsync` | Repository sync and dates from the Git history. |
 | `internal/server` | HTTP server and webhook. |
 | `internal/certs` | Certificates from an ACME server, for TLS mode `acme`. |
+| `internal/lfs` | Git LFS pointers, the batch API client, and the object store. |
 | `internal/preview` | The `preview` command: change scan and page reload. |
 | `internal/service` | Job queue, triggers, and retries. |
 

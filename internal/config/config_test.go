@@ -135,3 +135,26 @@ func TestLoadEnvACME(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadEnvM4(t *testing.T) {
+	base := map[string]string{"SEMIOTICS_DOMAIN": "notes.example.com", "SEMIOTICS_REPO_URL": "https://x/y.git"}
+	e, errs := LoadEnv(lookupMap(base), ModeServe)
+	if len(errs) != 0 || !e.GitLFS || !e.Incremental || e.LFSURL != "" {
+		t.Fatalf("defaults (D13, D16): %+v %v", e, errs)
+	}
+	m := map[string]string{"SEMIOTICS_GIT_LFS": "maybe", "SEMIOTICS_LFS_URL": "http://lfs.example.com/x", "SEMIOTICS_INCREMENTAL": "no"}
+	for k, v := range base {
+		m[k] = v
+	}
+	if _, errs = LoadEnv(lookupMap(m), ModeServe); len(errs) != 3 {
+		t.Fatalf("want 3 errors, got %v", errs)
+	}
+	m = map[string]string{"SEMIOTICS_GIT_LFS": "off", "SEMIOTICS_LFS_URL": "https://lfs.example.com/x/", "SEMIOTICS_INCREMENTAL": "false"}
+	for k, v := range base {
+		m[k] = v
+	}
+	e, errs = LoadEnv(lookupMap(m), ModeServe)
+	if len(errs) != 0 || e.GitLFS || e.Incremental || e.LFSURL != "https://lfs.example.com/x" {
+		t.Fatalf("%+v %v", e, errs)
+	}
+}

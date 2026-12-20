@@ -3,6 +3,7 @@
 package build
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/content"
 	"github.com/loganrf/semiotics/internal/imagesize"
+	"github.com/loganrf/semiotics/internal/lfs"
 	"github.com/loganrf/semiotics/internal/markdown"
 	"github.com/loganrf/semiotics/internal/model"
 	"github.com/loganrf/semiotics/internal/slug"
@@ -50,6 +52,11 @@ type Input struct {
 	// NoCompress skips the compressed copies (step 12). The preview command
 	// uses it, because the files do not go over a network.
 	NoCompress bool
+	// Ctx stops the network work of the build. Nil: no stop.
+	Ctx context.Context
+	// LFS gets Git LFS objects (section 7.5). Nil: Git LFS is off, and a
+	// pointer file is not published (SYNC-9).
+	LFS *lfs.Fetcher
 }
 
 // Result is the result of one build.
@@ -57,6 +64,8 @@ type Result struct {
 	Manifest *Manifest
 	Errors   []Diagnostic
 	Warnings []Diagnostic
+	// LFSDownloaded is the number of Git LFS objects that the build downloaded.
+	LFSDownloaded int
 }
 
 // OK tells if the build has no errors.
@@ -111,6 +120,12 @@ type builder struct {
 	errors     []Diagnostic
 	referenced map[string]bool
 	imgSizes   map[string][2]int
+
+	attAbs        map[string]string // attachment repository path -> file to read
+	lfsDone       map[string]bool   // repository paths with an LFS object
+	lfsFailed     map[string]bool   // repository paths without an LFS object
+	lfsUsed       map[string]bool   // OIDs
+	lfsDownloaded int
 }
 
 // Run makes one build.
@@ -128,11 +143,16 @@ func Run(in Input) *Result {
 		referenced: map[string]bool{},
 		imgSizes:   map[string][2]int{},
 		attURL:     map[string]string{},
+		attAbs:     map[string]string{},
+		lfsDone:    map[string]bool{},
+		lfsFailed:  map[string]bool{},
+		lfsUsed:    map[string]bool{},
 	}
 	res := &Result{}
 	b.run(res)
 	res.Errors = b.errors
 	res.Warnings = b.warnings
+	res.LFSDownloaded = b.lfsDownloaded
 	if in.Env != nil && in.Env.Strict && len(b.warnings) > 0 && len(res.Errors) == 0 {
 		res.Errors = append(res.Errors, Diagnostic{Code: "E-STRICT",
 			Message: fmt.Sprintf("%d warnings and SEMIOTICS_STRICT is true (BLD-7)", len(b.warnings))})
@@ -193,16 +213,19 @@ func (b *builder) run(res *Result) {
 		}
 	}
 
-	vault, err := content.Scan(b.in.RepoRoot, cfg, themeRel)
+	vault, err := content.Scan(b.in.RepoRoot, cfg, themeRel, content.ScanOptions{LFS: b.in.LFS != nil})
 	if err != nil {
 		b.fail("E-CONTENT-ROOT", cfg.ContentRoot, 0, "%v", err)
+		return
+	}
+	b.vault = vault
+	if b.in.LFS != nil && !b.fetchLFSNotes() {
 		return
 	}
 	if err := vault.ReadNotes(cfg); err != nil {
 		b.fail("E-IO", "", 0, "%v", err)
 		return
 	}
-	b.vault = vault
 	for _, w := range vault.Warnings {
 		b.warn(w)
 	}
@@ -226,6 +249,12 @@ func (b *builder) run(res *Result) {
 		return
 	}
 	b.makeIndex()
+	if b.in.LFS != nil && !b.fetchLFSAttachments() {
+		return
+	}
+	for _, a := range vault.Attachments {
+		b.attAbs[a.Path] = a.Abs
+	}
 	b.renderNotes()
 	site := b.makeSite()
 	b.writeOutput(res, site, themeDir)
@@ -597,7 +626,12 @@ func (b *builder) ImageSize(key string) (int, int, bool) {
 	// EMB-3: the size from the file header, as the browser shows it.
 	w, h := 0, 0
 	if imagesize.Supported(key) {
-		if s, ok := imagesize.File(filepath.Join(b.in.RepoRoot, filepath.FromSlash(key))); ok {
+		// A pointer file without an object has no image size.
+		file := b.attAbs[key]
+		if file == "" {
+			file = filepath.Join(b.in.RepoRoot, filepath.FromSlash(key))
+		}
+		if s, ok := imagesize.File(file); ok {
 			w, h = s.Width, s.Height
 		}
 	}
