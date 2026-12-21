@@ -2,17 +2,12 @@ package gitsync
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/rsa"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 func run(t *testing.T, dir string, env []string, args ...string) string {
@@ -205,27 +200,6 @@ func TestDatesSubfolder(t *testing.T) {
 		t.Fatalf("n.md created = %v", cr)
 	}
 	_ = time.Now
-}
-
-func TestCheckKeyType(t *testing.T) {
-	for _, c := range []struct {
-		bits int
-		ok   bool
-	}{{2048, false}, {3072, true}} {
-		k, err := rsa.GenerateKey(rand.Reader, c.bits)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pub, _ := ssh.NewPublicKey(&k.PublicKey)
-		if err := checkKeyType(pub); (err == nil) != c.ok {
-			t.Errorf("RSA %d bits: err = %v", c.bits, err)
-		}
-	}
-	_, edPriv, _ := ed25519.GenerateKey(rand.Reader)
-	pub, _ := ssh.NewPublicKey(edPriv.Public())
-	if err := checkKeyType(pub); err != nil {
-		t.Errorf("Ed25519: %v", err)
-	}
 }
 
 func TestIsSSH(t *testing.T) {

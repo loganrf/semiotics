@@ -3,11 +3,11 @@
 | Item | Value |
 | --- | --- |
 | Status | Draft |
-| Version | 0.3 |
-| Date | 2026-12-20 |
-| Scope | semiotics v1, with milestones M3 (v1.1) and M4 (v1.2) |
+| Version | 0.4 |
+| Date | 2026-12-21 |
+| Scope | semiotics v1, with milestones M3 (v1.1), M4 (v1.2), and M5 (v1.3) |
 
-This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4.
+This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Version 0.4 adds the requirements of milestone M5: the SSH key in an environment variable (section 6.3.1). Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4. Decisions D18 to D20 are for M5.
 
 ## Contents
 
@@ -112,7 +112,7 @@ The main input is an Obsidian vault. A plain folder of Markdown files also works
 1. Put your notes in a Git repository.
 2. Push the repository to a Git host, for example GitHub, GitLab, Gitea, or Forgejo.
 3. If the repository is private, make a read-only credential:
-   - For SSH, make a deploy key without a passphrase. Add the public key to the repository.
+   - For SSH, make a deploy key without a passphrase. Add the public key to the repository. Give the private key to the container as a file or as an environment variable (section 6.3.1).
    - For HTTPS, make an access token with read access to the repository.
 4. Point a DNS record for your domain to your server.
 5. Start the container with the minimum variables: `SEMIOTICS_DOMAIN`, `SEMIOTICS_REPO_URL`, and the credential (section 6.2).
@@ -223,7 +223,8 @@ All relative paths in configuration are relative to the repository root.
 | --- | --- | --- |
 | `SEMIOTICS_REPO_URL` | Mandatory | Clone URL. Permitted forms: `git@host:owner/repo.git`, `ssh://...`, `https://...`, `file:///path` (for tests). The URL must not contain a password or a token. |
 | `SEMIOTICS_REPO_BRANCH` | Default branch of the remote | Branch to publish. |
-| `SEMIOTICS_SSH_KEY_FILE` | `/run/secrets/semiotics_ssh_key`, if the file exists | Private SSH key. Types: Ed25519, ECDSA, and RSA with 3072 bits or more. |
+| `SEMIOTICS_SSH_KEY` | None. Secret. | Private SSH key as text, for secret stores that give environment variables (section 6.3.1). Added in v1.3. |
+| `SEMIOTICS_SSH_KEY_FILE` | `/run/secrets/semiotics_ssh_key`, if the file exists and `SEMIOTICS_SSH_KEY` has no value | Path of the private SSH key file. This is the `_FILE` form of `SEMIOTICS_SSH_KEY`. Types: Ed25519, ECDSA, and RSA with 3072 bits or more. |
 | `SEMIOTICS_SSH_KEY_PASSPHRASE` | None. Secret. | Passphrase of the SSH key, if it has one. |
 | `SEMIOTICS_SSH_HOST_KEY_CHECK` | `accept-new` | `accept-new` or `strict`. Refer to section 7.2. |
 | `SEMIOTICS_SSH_KNOWN_HOSTS_FILE` | None | `known_hosts` file for the Git host. Necessary for `strict`. |
@@ -275,6 +276,30 @@ For each secret variable `<NAME>`, semiotics also reads `<NAME>_FILE`. Its value
 - **CFG-3** semiotics must accept a key file or a secret file with any file mode, if the process can read the file. (Bind mounts and Docker secrets often have mode `0444` or the owner `root`.)
 
 Use the `_FILE` variables with Docker secrets or read-only bind mounts. Do not put secrets in an image or in the notes repository.
+
+#### 6.3.1 SSH key in an environment variable
+
+Some container managers keep secrets as environment variables and cannot mount a file. Examples are the secret variables of a Dockhand or Portainer stack, and the secrets of a CI system. For these managers, put the private key in `SEMIOTICS_SSH_KEY`. Its `_FILE` form is `SEMIOTICS_SSH_KEY_FILE`, so CFG-1 applies to the two variables.
+
+- **KEY-1** If `SEMIOTICS_SSH_KEY` has a value, semiotics must use that key for the sync (section 7.3) and for `git-lfs-authenticate` (LFS-4). It does not use the default key file `/run/secrets/semiotics_ssh_key`. It does not write the key to a file.
+- **KEY-2** semiotics must accept the key in these forms. (Reason: many secret fields have only one line, and some change line breaks to spaces.)
+  - The PEM text of the key, with LF or CRLF line breaks.
+  - The PEM text on one line, with the two characters `\n` in place of each line break.
+  - The PEM text on one line, with spaces in place of the line breaks.
+  - The base64 encoding of the PEM text, on one line or on more lines.
+  - Each of these forms in double or single quotes.
+- **KEY-3** At start-up, semiotics must read the key and check its type (section 6.2) and its passphrase. If the key is not valid, the passphrase is missing or not correct, or `SEMIOTICS_REPO_URL` does not use SSH, semiotics stops with a configuration error (CFG-7).
+- **KEY-4** An error message about the key must name the variable. It must not contain the value or a part of the value (CFG-2).
+
+> **Note:** A user who can run `docker inspect` on the container can read its environment variables. A secret file is not in the output of `docker inspect`. If your container manager can mount a file, `SEMIOTICS_SSH_KEY_FILE` is safer.
+
+To make the one-line forms of a key file `deploy_key`:
+
+```sh
+awk '{printf "%s\\n", $0}' deploy_key     # PEM with \n
+base64 -w0 deploy_key                       # base64 (Linux)
+base64 -i deploy_key                        # base64 (macOS)
+```
 
 ### 6.4 Repository configuration file
 
@@ -363,7 +388,7 @@ Examples of values that are not valid:
 | --- | --- |
 | `https://`, public repository | None |
 | `https://`, private repository | `SEMIOTICS_REPO_USERNAME` and `SEMIOTICS_REPO_TOKEN` |
-| `git@host:path` or `ssh://` | `SEMIOTICS_SSH_KEY_FILE` |
+| `git@host:path` or `ssh://` | `SEMIOTICS_SSH_KEY` or `SEMIOTICS_SSH_KEY_FILE` |
 | `file://` | None. For tests and local mounts. |
 
 - **SYNC-1** semiotics must support the transports and the authentication in the table.
@@ -1240,7 +1265,7 @@ The `tls` object is only in TLS mode `acme`. `not_after` is the expiry time of t
 - **OPS-5** The image has `EXPOSE 8080 8443` and a `HEALTHCHECK` that runs `semiotics healthcheck`. Port 8443 is only for TLS mode `acme`.
 - **OPS-6** semiotics sends no telemetry. It connects only to the Git host and, in TLS mode `acme`, to the ACME server.
 
-The user ID 65532 must be able to write to `/data`. A new named Docker volume gets the correct owner from the image. For a bind mount, run `sudo chown -R 65532:65532 <host folder>`. The SSH key file must also be readable by user ID 65532.
+The user ID 65532 must be able to write to `/data`. A new named Docker volume gets the correct owner from the image. For a bind mount, run `sudo chown -R 65532:65532 <host folder>`. The SSH key file must also be readable by user ID 65532. `SEMIOTICS_SSH_KEY` (section 6.3.1) does not have this condition.
 
 ### 16.2 Signals
 
@@ -1646,6 +1671,33 @@ If the LFS server is on a different host, set its URL:
 -e SEMIOTICS_LFS_URL=https://lfs.example.com/owner/notes
 ```
 
+### 19.12 SSH key from a stack secret (Dockhand)
+
+Use this procedure when the container manager keeps secrets as environment variables, for example Dockhand.
+
+1. Make a deploy key (section 19.3).
+2. In the stack, add the variable `SEMIOTICS_SSH_KEY`, and mark it as a secret. Paste the private key as its value. If the field has only one line, paste a one-line form (section 6.3.1).
+3. In `compose.yaml`, give the variable to the container. Do not mount a key file.
+
+```yaml
+services:
+  semiotics:
+    image: ghcr.io/loganrf/semiotics:1
+    restart: unless-stopped
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      SEMIOTICS_DOMAIN: notes.example.com
+      SEMIOTICS_REPO_URL: git@github.com:example/notes.git
+      SEMIOTICS_SSH_KEY: ${SEMIOTICS_SSH_KEY}
+    volumes:
+      - semiotics-data:/data
+
+volumes:
+  semiotics-data:
+```
+
+4. Deploy the stack. If the key is not valid, the container stops, and the log names `SEMIOTICS_SSH_KEY` (KEY-3, KEY-4).
+
 ---
 
 ## 20. Acceptance tests
@@ -1682,6 +1734,7 @@ If the LFS server is on a different host, set its URL:
 | AT-28 | GRAPH-4 to GRAPH-8 | Open the graph page and a note page in each browser of section 18.2. Use the keyboard only. Then turn JavaScript off. | The graph shows. Keyboard keys move and zoom the graph and open a note. With JavaScript off, the page is readable. axe-core finds no WCAG 2.2 AA violations. |
 | AT-29 | INC-1 to INC-8 | Apply a script of 50 commits to a test vault: edit, add, delete, and rename notes, change headings, block IDs, aliases, tags, embeds, and images, change `semiotics.yml`, and force-push. After each commit, make an incremental build and a full build. | Each pair of `site/` folders is equal, byte for byte. |
 | AT-30 | Section 18.1 | Change one note in a vault of 10,000 notes. | The incremental build meets the target of section 18.1. |
+| AT-31 | KEY-1 to KEY-4 | Start the container with no key file and with the deploy key in `SEMIOTICS_SSH_KEY`, one time for each form of KEY-2. Then start it with a key that is not valid, and with an RSA key of 2048 bits. | Each form clones the repository. The two incorrect keys stop the container with exit code 2. The log names `SEMIOTICS_SSH_KEY` and does not contain a line of the key. |
 
 The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of these locations:
 
@@ -1741,6 +1794,13 @@ All M4 changes add to the public interface (section 18.3). They do not remove or
 
 Suggested order of work: Git LFS, then incremental builds, then graph view. Each item can be a separate pull request.
 
+### M5: v1.3
+
+- SSH key in an environment variable (KEY-1 to KEY-4, decisions D18 to D20).
+- AT-31 passes.
+
+M5 adds one variable to the public interface. It does not remove or change an item. Thus M5 is a minor version.
+
 ### Candidates for a later milestone
 
 These items need a specification before work starts.
@@ -1771,6 +1831,9 @@ These items need a specification before work starts.
 | D15 | LFS server not available | Build error `E-LFS`. The live build does not change. | Warning. Publish the site without the files. |
 | D16 | Default of `SEMIOTICS_INCREMENTAL` | `true`. AT-29 proves the output is the same. | `false` for one minor version, then `true` |
 | D17 | Graph layout code | A copy of `d3-force` (ISC license) in the built-in theme, with a canvas renderer | Own small force layout. No third-party code. |
+| D18 | Name of the key variable | `SEMIOTICS_SSH_KEY`. `SEMIOTICS_SSH_KEY_FILE` is then its `_FILE` form, as for the other secrets. | `SEMIOTICS_REPO_KEY` |
+| D19 | Forms of the key value | PEM, PEM with `\n`, PEM with spaces, and base64 (KEY-2) | PEM and base64 only |
+| D20 | `SEMIOTICS_SSH_KEY` with an HTTPS repository URL | Configuration error at start-up (KEY-3) | Warning, and semiotics ignores the key |
 
 ---
 

@@ -35,6 +35,7 @@ type Env struct {
 	RepoURL          string
 	Branch           string
 	SSHKeyFile       string
+	SSHKey           []byte // PEM from SEMIOTICS_SSH_KEY (section 6.3.1); nil: not set
 	SSHKeyPassphrase string
 	HostKeyCheck     string
 	KnownHostsFile   string
@@ -102,6 +103,7 @@ func LoadEnv(lookup Lookup, mode Mode) (*Env, []error) {
 	e.RepoURL = r.str("SEMIOTICS_REPO_URL", "")
 	e.Branch = r.str("SEMIOTICS_REPO_BRANCH", "")
 	e.SSHKeyFile = r.str("SEMIOTICS_SSH_KEY_FILE", "")
+	e.SSHKey = r.sshKey(e.SSHKeyFile)
 	e.SSHKeyPassphrase = r.secret("SEMIOTICS_SSH_KEY_PASSPHRASE")
 	e.HostKeyCheck = r.str("SEMIOTICS_SSH_HOST_KEY_CHECK", "accept-new")
 	e.KnownHostsFile = r.str("SEMIOTICS_SSH_KNOWN_HOSTS_FILE", "")
@@ -327,7 +329,9 @@ func (r *reader) check(e *Env, mode Mode) {
 	if e.HostKeyCheck == "strict" && e.KnownHostsFile == "" && IsSSHURL(e.RepoURL) {
 		r.fail("SEMIOTICS_SSH_KNOWN_HOSTS_FILE is necessary when SEMIOTICS_SSH_HOST_KEY_CHECK is strict")
 	}
-	if e.SSHKeyFile == "" {
+	if e.SSHKey != nil {
+		r.checkSSHKey(e)
+	} else if e.SSHKeyFile == "" {
 		if _, err := os.Stat(DefaultSSHKeyFile); err == nil {
 			e.SSHKeyFile = DefaultSSHKeyFile
 		}
