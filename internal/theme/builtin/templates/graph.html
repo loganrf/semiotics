@@ -1,0 +1,11 @@
+{{ define "main" -}}
+{{ template "partials/breadcrumbs.html" . }}
+<article class="article graph-page">
+<header class="article-header">
+<h1 class="article-title">{{ .Page.Title }}</h1>
+</header>
+<p class="graph-alt">Each point is a note. Each line is a link between two notes. The <a href="/">home page</a>, the folder pages, and the <a href="{{ .Site.TagsURL }}">tag pages</a> list the same notes as text.</p>
+<noscript><p>The graph needs JavaScript.</p></noscript>
+{{ template "partials/graph.html" . }}
+</article>
+{{- end }}

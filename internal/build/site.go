@@ -37,6 +37,17 @@ func (b *builder) siteTitle() string {
 	return b.in.Env.Domain
 }
 
+// imageTarget returns the attachment path of an image property, or "" for
+// a URL.
+func imageTarget(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || strings.Contains(p, "://") {
+		return ""
+	}
+	p = strings.TrimPrefix(p, "!")
+	return strings.TrimSuffix(strings.TrimPrefix(p, "[["), "]]")
+}
+
 // imageURL resolves an image property: a URL, or an attachment path.
 func (b *builder) imageURL(from, p string) string {
 	p = strings.TrimSpace(p)
@@ -46,8 +57,7 @@ func (b *builder) imageURL(from, p string) string {
 	if strings.Contains(p, "://") {
 		return p
 	}
-	p = strings.TrimPrefix(p, "!")
-	p = strings.TrimSuffix(strings.TrimPrefix(p, "[["), "]]")
+	p = imageTarget(p)
 	var r markdown.Resolution
 	if from == "" {
 		if e := b.idx.byKey[p]; e != nil && !e.note {
@@ -142,6 +152,11 @@ func (b *builder) makeSite() *model.Site {
 	}
 	if b.cfg.Features["feed"] {
 		site.FeedURL = "/feed.xml"
+	}
+	if b.cfg.Features["graph"] {
+		site.GraphURL = b.graphPrefix()
+		site.GraphDataURL = "/_semiotics/graph.json"
+		site.GraphDepth = b.cfg.GraphDepth
 	}
 
 	for _, ns := range b.order {
@@ -248,9 +263,14 @@ func (b *builder) makeSite() *model.Site {
 	return site
 }
 
-// backlinks applies PAGE-1.
+// backlinks applies PAGE-1. It also makes the outlinks and the graph edges
+// (GRAPH-1, GRAPH-2).
 func (b *builder) backlinks() {
 	seen := map[[2]*noteState]bool{}
+	id := map[*noteState]int{}
+	for i, ns := range b.order {
+		id[ns] = i
+	}
 	for _, src := range b.order {
 		for _, l := range src.doc.Links {
 			kind := l.Kind
@@ -264,11 +284,14 @@ func (b *builder) backlinks() {
 			}
 			seen[[2]*noteState{src, dst}] = true
 			dst.page.Backlinks = append(dst.page.Backlinks, src.page)
+			src.page.Outlinks = append(src.page.Outlinks, dst.page)
+			b.edges = append(b.edges, [2]int{id[src], id[dst]})
 		}
 	}
 	for _, ns := range b.order {
-		bl := ns.page.Backlinks
-		sort.SliceStable(bl, func(i, j int) bool { return naturalLess(bl[i].Title, bl[j].Title) })
+		for _, l := range [][]*model.Page{ns.page.Backlinks, ns.page.Outlinks} {
+			sort.SliceStable(l, func(i, j int) bool { return naturalLess(l[i].Title, l[j].Title) })
+		}
 	}
 }
 

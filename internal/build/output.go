@@ -40,6 +40,8 @@ type Manifest struct {
 	Redirects   map[string]string   `json:"redirects"`
 	Files       map[string]FileInfo `json:"files"`
 	Warnings    []Diagnostic        `json:"warnings"`
+	// LFSObjects are the OIDs of the Git LFS objects that the build uses (LFS-9).
+	LFSObjects []string `json:"lfs_objects,omitempty"`
 }
 
 // FileInfo describes one served file.
@@ -84,6 +86,13 @@ func (o *output) bytes(urlPath string, data []byte) error {
 	p := o.fsPath(urlPath)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
+	}
+	// INC-5: the same content as in the previous build: make a hard link.
+	if old, ok := o.prev[urlPath]; ok && old.Hash == hex.EncodeToString(sum[:8]) && old.Size == int64(len(data)) {
+		oldPath := filepath.Join(o.b.in.Previous, SiteDir, filepath.FromSlash(strings.TrimPrefix(urlPath, "/")))
+		if prev, err := os.ReadFile(oldPath); err == nil && bytes.Equal(prev, data) && os.Link(oldPath, p) == nil {
+			return nil
+		}
 	}
 	return os.WriteFile(p, data, 0o644)
 }
@@ -236,6 +245,12 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 			Breadcrumbs: []model.Link{{Title: site.Home.Title, URL: "/"}, {Title: "Tags", URL: b.tagsPrefix()}, {Title: "#" + tg.Title, URL: tg.URL}}}
 		jobs = append(jobs, job{"tag", p, pageFile(tg.URL)})
 	}
+	if b.cfg.Features["graph"] {
+		gp := &model.Page{Kind: "graph", Title: "Graph", URL: b.graphPrefix(), Permalink: b.abs(b.graphPrefix()),
+			Params: map[string]any{}, NoIndex: !b.cfg.Indexing,
+			Breadcrumbs: []model.Link{{Title: site.Home.Title, URL: "/"}, {Title: "Graph", URL: b.graphPrefix()}}}
+		jobs = append(jobs, job{"graph", gp, pageFile(gp.URL)})
+	}
 	notFound := &model.Page{Kind: "404", Title: "Page not found", URL: "/404.html",
 		Params: map[string]any{}, NoIndex: true}
 	jobs = append(jobs, job{"404", notFound, "/404.html"})
@@ -274,10 +289,16 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	}
 
 	// Attachments (PUB-4).
+	if b.in.LFS != nil && !b.fetchLFSReferenced() {
+		return
+	}
 	nAtt := 0
 	for _, a := range b.vault.Attachments {
 		if b.cfg.PublishAttachments != "all" && !b.referenced[a.Path] {
 			continue
+		}
+		if a.LFS != nil && !b.lfsDone[a.Path] {
+			continue // W-LFS, or Git LFS is off
 		}
 		nAtt++
 		if err := o.copy(b.attURL[a.Path], a.Abs); err != nil {
@@ -303,6 +324,11 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 			b.fail("E-IO", "", 0, "%v", err)
 		}
 	}
+	if b.cfg.Features["graph"] {
+		if err := o.bytes("/_semiotics/graph.json", b.graphData()); err != nil {
+			b.fail("E-IO", "", 0, "%v", err)
+		}
+	}
 	if len(b.errors) > 0 {
 		return
 	}
@@ -317,7 +343,7 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 	m := &Manifest{
 		BuildID: b.in.BuildID, BuildKey: b.in.BuildKey, Commit: b.in.Commit,
 		Time: site.Build.Time, Version: version.Version,
-		Notes: len(b.order), Attachments: nAtt, Pages: len(jobs),
+		Notes: len(b.order), Attachments: nAtt, Pages: len(jobs), LFSObjects: b.lfsObjects(),
 		CSP: csp, Redirects: b.redirects, Files: o.files,
 	}
 	res.Manifest = m

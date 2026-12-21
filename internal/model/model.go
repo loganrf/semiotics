@@ -31,8 +31,12 @@ type Site struct {
 	SearchURL   string          // URL of the search index, or empty if search is off
 	FeedURL     string          // URL of the feed, or empty if the feed is off
 	TagsURL     string          // URL of the tag list
-	Build       BuildInfo
-	Timezone    *time.Location
+	// Graph view (section 12.7). Empty URLs if features.graph is false.
+	GraphURL     string // URL of the global graph page
+	GraphDataURL string // URL of graph.json
+	GraphDepth   int    // graph.depth
+	Build        BuildInfo
+	Timezone     *time.Location
 }
 
 // BuildInfo identifies the build.
@@ -45,7 +49,7 @@ type BuildInfo struct {
 
 // Page is one page of the site.
 type Page struct {
-	Kind           string // home, note, folder, tag, tags, 404
+	Kind           string // home, note, folder, tag, tags, graph, 404
 	Title          string
 	URL            string // path, for example /projects/my-note/
 	Permalink      string // absolute URL
@@ -56,6 +60,7 @@ type Page struct {
 	ShowTOC        bool // features.toc and the toc property
 	Tags           []*Tag
 	Backlinks      []*Page
+	Outlinks       []*Page // published notes that the note links to or embeds
 	Created        time.Time
 	Updated        time.Time
 	Folder         *Folder

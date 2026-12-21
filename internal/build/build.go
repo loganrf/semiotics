@@ -3,6 +3,7 @@
 package build
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/content"
 	"github.com/loganrf/semiotics/internal/imagesize"
+	"github.com/loganrf/semiotics/internal/lfs"
 	"github.com/loganrf/semiotics/internal/markdown"
 	"github.com/loganrf/semiotics/internal/model"
 	"github.com/loganrf/semiotics/internal/slug"
@@ -50,6 +52,16 @@ type Input struct {
 	// NoCompress skips the compressed copies (step 12). The preview command
 	// uses it, because the files do not go over a network.
 	NoCompress bool
+	// Ctx stops the network work of the build. Nil: no stop.
+	Ctx context.Context
+	// LFS gets Git LFS objects (section 7.5). Nil: Git LFS is off, and a
+	// pointer file is not published (SYNC-9).
+	LFS *lfs.Fetcher
+	// RenderCache keeps note renders between builds (section 14.7). Nil:
+	// each build is a full build.
+	RenderCache RenderCache
+	// FullBuild renders all notes, but writes the cache (INC-7).
+	FullBuild bool
 }
 
 // Result is the result of one build.
@@ -57,6 +69,12 @@ type Result struct {
 	Manifest *Manifest
 	Errors   []Diagnostic
 	Warnings []Diagnostic
+	// LFSDownloaded is the number of Git LFS objects that the build downloaded.
+	LFSDownloaded int
+	// Type is "full" or "incremental" (INC-10).
+	Type string
+	// NotesRendered and NotesCached count the note bodies (INC-10).
+	NotesRendered, NotesCached int
 }
 
 // OK tells if the build has no errors.
@@ -75,6 +93,7 @@ type noteState struct {
 	created    time.Time
 	updated    time.Time
 	tags       []string // spellings, without '#'
+	docHash    string   // refer to builder.docHash
 }
 
 type folderState struct {
@@ -111,6 +130,18 @@ type builder struct {
 	errors     []Diagnostic
 	referenced map[string]bool
 	imgSizes   map[string][2]int
+
+	attAbs        map[string]string // attachment repository path -> file to read
+	lfsDone       map[string]bool   // repository paths with an LFS object
+	lfsFailed     map[string]bool   // repository paths without an LFS object
+	lfsUsed       map[string]bool   // OIDs
+	lfsDownloaded int
+
+	edges         [][2]int // graph edges: indexes in order (GRAPH-1)
+	cacheUsed     map[string]bool
+	cacheErr      sync.Once
+	notesRendered int
+	notesCached   int
 }
 
 // Run makes one build.
@@ -128,11 +159,27 @@ func Run(in Input) *Result {
 		referenced: map[string]bool{},
 		imgSizes:   map[string][2]int{},
 		attURL:     map[string]string{},
+		attAbs:     map[string]string{},
+		lfsDone:    map[string]bool{},
+		lfsFailed:  map[string]bool{},
+		lfsUsed:    map[string]bool{},
+		cacheUsed:  map[string]bool{},
 	}
 	res := &Result{}
 	b.run(res)
 	res.Errors = b.errors
 	res.Warnings = b.warnings
+	res.LFSDownloaded = b.lfsDownloaded
+	res.NotesRendered, res.NotesCached = b.notesRendered, b.notesCached
+	res.Type = "full"
+	if in.RenderCache != nil && !in.FullBuild {
+		res.Type = "incremental"
+	}
+	if in.RenderCache != nil && len(res.Errors) == 0 && b.cfg != nil {
+		if err := in.RenderCache.Keep(b.cacheUsed); err != nil { // INC-8
+			b.log.Warn("cannot delete old render cache entries", "err", err)
+		}
+	}
 	if in.Env != nil && in.Env.Strict && len(b.warnings) > 0 && len(res.Errors) == 0 {
 		res.Errors = append(res.Errors, Diagnostic{Code: "E-STRICT",
 			Message: fmt.Sprintf("%d warnings and SEMIOTICS_STRICT is true (BLD-7)", len(b.warnings))})
@@ -193,16 +240,19 @@ func (b *builder) run(res *Result) {
 		}
 	}
 
-	vault, err := content.Scan(b.in.RepoRoot, cfg, themeRel)
+	vault, err := content.Scan(b.in.RepoRoot, cfg, themeRel, content.ScanOptions{LFS: b.in.LFS != nil})
 	if err != nil {
 		b.fail("E-CONTENT-ROOT", cfg.ContentRoot, 0, "%v", err)
+		return
+	}
+	b.vault = vault
+	if b.in.LFS != nil && !b.fetchLFSNotes() {
 		return
 	}
 	if err := vault.ReadNotes(cfg); err != nil {
 		b.fail("E-IO", "", 0, "%v", err)
 		return
 	}
-	b.vault = vault
 	for _, w := range vault.Warnings {
 		b.warn(w)
 	}
@@ -226,6 +276,12 @@ func (b *builder) run(res *Result) {
 		return
 	}
 	b.makeIndex()
+	if b.in.LFS != nil && !b.fetchLFSAttachments() {
+		return
+	}
+	for _, a := range vault.Attachments {
+		b.attAbs[a.Path] = a.Abs
+	}
 	b.renderNotes()
 	site := b.makeSite()
 	b.writeOutput(res, site, themeDir)
@@ -236,6 +292,7 @@ func (b *builder) parseNotes() {
 	parallel(len(b.order), func(i int) {
 		ns := b.order[i]
 		ns.doc = b.engine.Parse(ns.n.Body, ns.n.Props.Title, ns.n.BodyLine-1)
+		ns.docHash = hashDoc(ns.n.Path, ns.n.Props.Title, ns.n.BodyLine, ns.n.Body)
 	})
 	for _, ns := range b.order {
 		if ns.doc.Unsupported > 0 && b.cfg.UnsupportedBlocks == "hide" {
@@ -345,6 +402,8 @@ func (b *builder) makeFolders() {
 }
 
 func (b *builder) tagsPrefix() string { return "/" + b.cfg.TagsPath + "/" }
+
+func (b *builder) graphPrefix() string { return "/" + b.cfg.GraphPath + "/" }
 
 func (b *builder) tagURL(name string) string {
 	var segs []string
@@ -461,6 +520,9 @@ func (b *builder) assignURLs() {
 		return false
 	}
 	reserved := []string{"/_theme/", "/_semiotics/", b.tagsPrefix()}
+	if b.cfg.Features["graph"] {
+		reserved = append(reserved, b.graphPrefix())
+	}
 	reservedFiles := map[string]bool{"/feed.xml": true, "/sitemap.xml": true, "/robots.txt": true, "/404.html": true, "/index.html": true}
 	for _, c := range claims {
 		bad := reservedFiles[c.url]
@@ -473,6 +535,9 @@ func (b *builder) assignURLs() {
 			fix := "rename the file or the folder"
 			if strings.HasPrefix(c.url, b.tagsPrefix()) {
 				fix += ", or set urls.tags_path in semiotics.yml"
+			}
+			if b.cfg.Features["graph"] && strings.HasPrefix(c.url+"/", b.graphPrefix()) {
+				fix += ", or set graph.path or features.graph: false in semiotics.yml"
 			}
 			b.fail("E-ROUTE", c.label, 0, "the URL %s is reserved (URL-4): %s", c.url, fix)
 			continue
@@ -597,7 +662,12 @@ func (b *builder) ImageSize(key string) (int, int, bool) {
 	// EMB-3: the size from the file header, as the browser shows it.
 	w, h := 0, 0
 	if imagesize.Supported(key) {
-		if s, ok := imagesize.File(filepath.Join(b.in.RepoRoot, filepath.FromSlash(key))); ok {
+		// A pointer file without an object has no image size.
+		file := b.attAbs[key]
+		if file == "" {
+			file = filepath.Join(b.in.RepoRoot, filepath.FromSlash(key))
+		}
+		if s, ok := imagesize.File(file); ok {
 			w, h = s.Width, s.Height
 		}
 	}
@@ -609,9 +679,25 @@ func (b *builder) ImageSize(key string) (int, int, bool) {
 
 // renderNotes renders all published notes in parallel.
 func (b *builder) renderNotes() {
+	if b.in.RenderCache == nil {
+		parallel(len(b.order), func(i int) {
+			ns := b.order[i]
+			ns.html = b.engine.Render(ns.doc, b, markdown.RenderOptions{From: ns.n.Path})
+		})
+		b.notesRendered = len(b.order)
+		return
+	}
+	key := b.cacheKey()
+	var mu sync.Mutex
 	parallel(len(b.order), func(i int) {
-		ns := b.order[i]
-		ns.html = b.engine.Render(ns.doc, b, markdown.RenderOptions{From: ns.n.Path})
+		cached := b.renderCached(b.order[i], key)
+		mu.Lock()
+		if cached {
+			b.notesCached++
+		} else {
+			b.notesRendered++
+		}
+		mu.Unlock()
 	})
 }
 

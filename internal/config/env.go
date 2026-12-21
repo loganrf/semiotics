@@ -41,6 +41,8 @@ type Env struct {
 	RepoUsername     string
 	RepoToken        string
 	GitDepth         int
+	GitLFS           bool   // SEMIOTICS_GIT_LFS=on (section 7.5)
+	LFSURL           string // empty: automatic (LFS-3)
 
 	Port           int
 	TLSMode        string
@@ -56,12 +58,13 @@ type Env struct {
 	PollInterval  time.Duration
 	Debounce      time.Duration
 
-	Strict     bool
-	Retention  int
-	DataDir    string
-	AdminToken string
-	LogLevel   string
-	LogFormat  string
+	Strict      bool
+	Incremental bool // section 14.7
+	Retention   int
+	DataDir     string
+	AdminToken  string
+	LogLevel    string
+	LogFormat   string
 }
 
 // DefaultACMEDirectory is the ACME directory of Let's Encrypt.
@@ -105,6 +108,14 @@ func LoadEnv(lookup Lookup, mode Mode) (*Env, []error) {
 	e.RepoUsername = r.str("SEMIOTICS_REPO_USERNAME", "git")
 	e.RepoToken = r.secret("SEMIOTICS_REPO_TOKEN")
 	e.GitDepth = r.integer("SEMIOTICS_GIT_DEPTH", 0)
+	switch v := strings.ToLower(r.str("SEMIOTICS_GIT_LFS", "on")); v {
+	case "on":
+		e.GitLFS = true
+	case "off":
+	default:
+		r.fail("SEMIOTICS_GIT_LFS: %q must be on or off", v)
+	}
+	e.LFSURL = strings.TrimSuffix(r.str("SEMIOTICS_LFS_URL", ""), "/")
 
 	e.Port = r.integer("SEMIOTICS_PORT", 8080)
 	e.TLSMode = r.str("SEMIOTICS_TLS_MODE", "off")
@@ -121,6 +132,7 @@ func LoadEnv(lookup Lookup, mode Mode) (*Env, []error) {
 	e.Debounce = r.duration("SEMIOTICS_DEBOUNCE", 2*time.Second)
 
 	e.Strict = r.boolean("SEMIOTICS_STRICT", false)
+	e.Incremental = r.boolean("SEMIOTICS_INCREMENTAL", true)
 	e.Retention = r.integer("SEMIOTICS_BUILD_RETENTION", 3)
 	e.DataDir = r.str("SEMIOTICS_DATA_DIR", "/data")
 	e.AdminToken = r.secret("SEMIOTICS_ADMIN_TOKEN")
@@ -271,6 +283,11 @@ func (r *reader) check(e *Env, mode Mode) {
 	}
 	if e.GitDepth < 0 {
 		r.fail("SEMIOTICS_GIT_DEPTH: must be 0 (full history) or a positive number")
+	}
+	if e.LFSURL != "" {
+		if u, err := url.Parse(e.LFSURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			r.fail("SEMIOTICS_LFS_URL: %q must be an https URL without a user name or a password (LFS-6)", RedactURL(e.LFSURL))
+		}
 	}
 	if e.Port < 1 || e.Port > 65535 {
 		r.fail("SEMIOTICS_PORT: %d is not a valid TCP port", e.Port)

@@ -42,8 +42,10 @@ The full specification is in [SPEC.md](SPEC.md).
 | `SEMIOTICS_ADMIN_TOKEN` | Turns on `/_semiotics/status`. |
 | `SEMIOTICS_TLS_MODE` | `off` (default) or `acme`. |
 | `SEMIOTICS_ACME_EMAIL` | Contact email for Let's Encrypt. Necessary for TLS mode `acme`. |
+| `SEMIOTICS_GIT_LFS` | `on` (default) gets the Git LFS objects of the published files. `off` does not publish LFS files. |
+| `SEMIOTICS_INCREMENTAL` | `true` (default) renders again only the notes that changed. The output is the same as a full build. |
 
-Each secret also has a `_FILE` form, for example `SEMIOTICS_WEBHOOK_SECRET_FILE`. SPEC.md, section 6 lists all variables. Put site options, such as the title and the publish rules, in `semiotics.yml` at the root of the repository (SPEC.md, section 6.4).
+Each secret also has a `_FILE` form, for example `SEMIOTICS_WEBHOOK_SECRET_FILE`. SPEC.md, section 6 lists all variables. The graph view is on by default: each note page shows a local graph, and `/graph/` shows all notes. Set `features.graph: false` in `semiotics.yml` to turn it off. Put site options, such as the title and the publish rules, in `semiotics.yml` at the root of the repository (SPEC.md, section 6.4).
 
 ## Command-line interface
 
@@ -125,6 +127,7 @@ docker build -t semiotics .
 | `internal/gitsync` | Repository sync and dates from the Git history. |
 | `internal/server` | HTTP server and webhook. |
 | `internal/certs` | Certificates from an ACME server, for TLS mode `acme`. |
+| `internal/lfs` | Git LFS pointers, the batch API client, and the object store. |
 | `internal/preview` | The `preview` command: change scan and page reload. |
 | `internal/service` | Job queue, triggers, and retries. |
 
@@ -132,8 +135,8 @@ To publish an image, push a tag `vX.Y.Z`. The release workflow pushes `ghcr.io/l
 
 ## Not in this version
 
-semiotics does not fetch Git LFS objects or Git submodules. Graph view and incremental builds are also not in this version. These items are candidates for a later milestone (SPEC.md, section 21).
+semiotics does not fetch Git submodules. Tags and attachments are not nodes in the graph view. These items are candidates for a later milestone (SPEC.md, section 21).
 
 ## License
 
-MIT. The built-in theme includes KaTeX and Mermaid, which have the MIT license, and the fonts Archivo and IBM Plex Mono, which have the SIL Open Font License 1.1. Their license files are in `internal/theme/builtin/static/vendor/`.
+MIT. The built-in theme includes KaTeX and Mermaid, which have the MIT license, d3-force, which has the ISC license, and the fonts Archivo and IBM Plex Mono, which have the SIL Open Font License 1.1. Their license files are in `internal/theme/builtin/static/vendor/`.

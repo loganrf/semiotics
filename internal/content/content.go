@@ -4,7 +4,6 @@
 package content
 
 import (
-	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/loganrf/semiotics/internal/config"
+	"github.com/loganrf/semiotics/internal/lfs"
 )
 
 // Limits of section 14.6.
@@ -49,6 +49,9 @@ type File struct {
 	Rel  string // relative to the content root
 	Abs  string
 	Size int64
+	// LFS is set if the file is a Git LFS pointer and ScanOptions.LFS is
+	// true. Abs is the pointer until the build gets the object (LFS-1).
+	LFS *lfs.Pointer
 }
 
 // Note is a Markdown file.
@@ -105,11 +108,20 @@ func IsNotePath(p string) bool {
 	return strings.EqualFold(path.Ext(p), ".md")
 }
 
-var lfsPrefix = []byte("version https://git-lfs.github.com/spec/v1")
+// ScanOptions change the scan.
+type ScanOptions struct {
+	// LFS keeps Git LFS pointer files, with File.LFS set (section 7.5).
+	// False: a pointer file is not published (SYNC-9).
+	LFS bool
+}
 
 // Scan reads the content root of the repository at repoRoot.
 // themeRel is the repository-relative theme folder, or empty.
-func Scan(repoRoot string, cfg *config.Site, themeRel string) (*Vault, error) {
+func Scan(repoRoot string, cfg *config.Site, themeRel string, opts ...ScanOptions) (*Vault, error) {
+	var opt ScanOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	v := &Vault{}
 	rootAbs := filepath.Join(repoRoot, filepath.FromSlash(cfg.ContentRoot))
 	st, err := os.Stat(rootAbs)
@@ -184,12 +196,27 @@ func Scan(repoRoot string, cfg *config.Site, themeRel string) (*Vault, error) {
 				Message: fmt.Sprintf("the file is larger than the limit of %d MiB and is not published", limit>>20)})
 			return nil
 		}
-		if f.Size < 1024 {
+		if f.Size <= lfs.MaxPointerSize {
 			head, err := os.ReadFile(abs)
-			if err == nil && bytes.HasPrefix(head, lfsPrefix) {
-				v.Warnings = append(v.Warnings, Warning{Code: "W-LFS", Path: relRepo,
-					Message: "the file is a Git LFS pointer and is not published"})
-				return nil
+			if err == nil && lfs.IsPointerPrefix(head) {
+				if !opt.LFS {
+					v.Warnings = append(v.Warnings, Warning{Code: "W-LFS", Path: relRepo,
+						Message: "the file is a Git LFS pointer and is not published (SEMIOTICS_GIT_LFS=off)"})
+					return nil
+				}
+				p, ok := lfs.ParsePointer(head)
+				if !ok {
+					v.Warnings = append(v.Warnings, Warning{Code: "W-LFS", Path: relRepo,
+						Message: "the file is not a valid Git LFS pointer and is not published"})
+					return nil
+				}
+				// LFS-8: check the size before the download.
+				if p.Size > limit {
+					v.Warnings = append(v.Warnings, Warning{Code: "W-FILE-SIZE", Path: relRepo,
+						Message: fmt.Sprintf("the Git LFS object is larger than the limit of %d MiB and is not published", limit>>20)})
+					return nil
+				}
+				f.LFS = &p
 			}
 		}
 		if isNote {

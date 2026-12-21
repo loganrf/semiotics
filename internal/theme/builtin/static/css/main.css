@@ -1334,3 +1334,66 @@ pre.mermaid svg { height: auto; }
   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
   .backlinks { break-before: avoid; }
 }
+
+/* ---------- Graph view (section 12.7) ---------- */
+
+.graph {
+  --graph-edge: var(--border-strong);
+  --graph-node: var(--text-muted);
+  --graph-current: var(--accent);
+  --graph-text: var(--text);
+  margin-top: 2rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
+.graph[hidden] { display: none; }
+.graph-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.graph h2 {
+  margin: 0;
+  font: 500 0.75rem/1rem var(--font-mono);   /* label, eyebrow */
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--link);
+}
+.graph-global h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.graph-controls { display: flex; align-items: center; gap: 0.25rem; }
+.graph-controls button {
+  min-width: var(--control-h);
+  height: var(--control-h);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.graph-controls button:hover { background: var(--bg-muted); }
+.graph-open { margin-left: 0.5rem; font-size: 0.875rem; }
+.graph canvas {
+  display: block;
+  width: 100%;
+  height: 18rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  touch-action: none;
+  cursor: grab;
+}
+.graph-global canvas { height: min(75vh, 48rem); }
+.graph canvas:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.graph-help { margin: 0.4rem 0 0; font-size: 0.8125rem; color: var(--text-muted); }
+.graph-status { margin: 0.2rem 0 0; min-height: 1.25em; font-size: 0.875rem; }
+.article.graph-page { display: block; }
+.graph-alt { max-width: var(--content-w); color: var(--text-muted); }
+.graph-page .graph { border-top: 0; padding-top: 0; margin-top: 1rem; }
+
+@media print {
+  .graph { display: none !important; }
+}

@@ -3,11 +3,11 @@
 | Item | Value |
 | --- | --- |
 | Status | Draft |
-| Version | 0.2 |
+| Version | 0.3 |
 | Date | 2026-12-20 |
-| Scope | semiotics v1, with milestone M3 (v1.1) |
+| Scope | semiotics v1, with milestones M3 (v1.1) and M4 (v1.2) |
 
-This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Section 22 lists the decisions to confirm before implementation starts.
+This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4.
 
 ## Contents
 
@@ -61,8 +61,8 @@ The main input is an Obsidian vault. A plain folder of Markdown files also works
 - More than one site in one container. Run one container for each site.
 - Output of Obsidian plugins (Dataview, Tasks queries, Excalidraw) and Canvas files. Refer to section 10.9.
 - Comments, analytics, or other third-party services.
-- Graph view.
-- Incremental builds. Each build renders all notes.
+- Graph view. Milestone M4 adds it (section 12.7).
+- Incremental builds. Milestone M4 adds them (section 14.7).
 
 ---
 
@@ -176,6 +176,8 @@ semiotics is one process in one container. It uses no external database and no e
 | `/data/builds/current` | Symbolic link to the live build. | Recommended |
 | `/data/state/` | `known_hosts` and `state.json`. | Recommended |
 | `/data/acme/` | TLS certificates and the ACME account key. Only for TLS mode `acme`. | Yes, if used |
+| `/data/lfs/` | Git LFS objects (section 7.5). | Recommended |
+| `/data/cache/` | Cache for incremental builds (section 14.7). semiotics can delete it at any time. | Recommended |
 | `/run/secrets/` | Secret files, for example the SSH key. Read-only. | Not applicable |
 | `/tmp/` | Temporary files. | No |
 
@@ -228,6 +230,8 @@ All relative paths in configuration are relative to the repository root.
 | `SEMIOTICS_REPO_USERNAME` | `git` | User name for HTTPS. |
 | `SEMIOTICS_REPO_TOKEN` | None. Secret. | Token or password for HTTPS. |
 | `SEMIOTICS_GIT_DEPTH` | `0` | Clone depth. `0` gets the full history. A different value removes dates from Git (section 9.5). |
+| `SEMIOTICS_GIT_LFS` | `on` | `on` or `off`. `on` gets the Git LFS objects that the site uses (section 7.5). `off` keeps the v1.1 behavior (SYNC-9). |
+| `SEMIOTICS_LFS_URL` | Automatic | URL of the Git LFS server. Use it only if the server is not at the default location (LFS-3). |
 
 **Server**
 
@@ -256,6 +260,7 @@ All relative paths in configuration are relative to the repository root.
 | --- | --- | --- |
 | `SEMIOTICS_STRICT` | `false` | `true` changes build warnings into build errors. |
 | `SEMIOTICS_BUILD_RETENTION` | `3` | Number of build outputs to keep, with the live build. Minimum: 2. |
+| `SEMIOTICS_INCREMENTAL` | `true` | `false` makes each build a full build (section 14.7). |
 | `SEMIOTICS_DATA_DIR` | `/data` | Container path for persistent data. |
 | `SEMIOTICS_ADMIN_TOKEN` | None. Secret. | Bearer token for `/_semiotics/status`. If it has no value, the endpoint is off. |
 | `SEMIOTICS_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
@@ -315,12 +320,17 @@ features:
   feed: true
   math: true
   mermaid: true
+  graph: true               # Graph view (section 12.7).
 
 feed:
   include: ["**"]            # Patterns of notes for the feed.
   sort: updated              # updated | created
   limit: 20
   content: summary           # summary | full
+
+graph:
+  path: graph                # URL prefix of the global graph page.
+  depth: 1                   # Depth of the local graph on a note page. 1 to 3.
 ```
 
 Patterns use the gitignore syntax. They are relative to the repository root.
@@ -341,6 +351,7 @@ Examples of values that are not valid:
 - TLS mode `acme` without `SEMIOTICS_ACME_EMAIL`.
 - TLS mode `acme` with a domain that has a port, that is an IP address, or that has no `.`.
 - TLS mode `acme` with `SEMIOTICS_SITE_SCHEME=http`.
+- A `SEMIOTICS_LFS_URL` that does not start with `https://`.
 
 ---
 
@@ -383,12 +394,36 @@ Use a credential that can only read one repository, for example a deploy key or 
 - **SYNC-6** semiotics follows the remote branch, not the local history. A force-push to the branch must not stop the sync.
 - **SYNC-7** semiotics must not run code from the repository during a sync or a build. This includes Git hooks and Git filter drivers.
 - **SYNC-8** semiotics does not fetch Git submodules in v1. A submodule folder stays empty, and semiotics writes the warning `W-SUBMODULE`.
-- **SYNC-9** semiotics does not fetch Git LFS objects in v1. If a file is an LFS pointer, semiotics does not publish it and writes the warning `W-LFS`.
+- **SYNC-9** With `SEMIOTICS_GIT_LFS=off`, semiotics does not fetch Git LFS objects. If a file is an LFS pointer, semiotics does not publish it and writes the warning `W-LFS`. With `on`, section 7.5 applies.
 
 ### 7.4 Sync errors
 
 - **SYNC-10** If a sync fails, the live build must not change. semiotics must write the cause to the log. Examples: authentication failed, host not found, branch not found, host key changed.
 - **SYNC-11** After a failed sync, semiotics must try again after 30 s, 1 min, 2 min, and 4 min. After that, it must try again each 10 min. A new trigger or a successful sync stops this sequence.
+
+### 7.5 Git LFS
+
+Git LFS keeps large files, for example images, on a separate server. The repository holds a small pointer file in place of each large file. The pointer gives the SHA-256 hash (`oid`) and the size of the object.
+
+- **LFS-1** With `SEMIOTICS_GIT_LFS=on`, semiotics must get the LFS object of each pointer file that it publishes. It publishes the object content in place of the pointer. It does not get the object of an attachment that it does not publish. (Reason: less data, and private files stay on the LFS server.) For a note, semiotics gets the object to apply the publish rules.
+- **LFS-2** semiotics must not use the `git-lfs` binary or a Git filter driver (SYNC-7). It reads the pointer files and uses the Git LFS batch API (download operation, `basic` transfer) directly.
+- **LFS-3** The LFS server URL is `SEMIOTICS_LFS_URL`. If it has no value, semiotics uses the default of the Git LFS specification for the repository URL. Example: `https://host/owner/repo.git/info/lfs`. semiotics does not read `.lfsconfig` from the repository (decision D14).
+- **LFS-4** Authentication:
+  - For an `https://` repository URL, semiotics sends `SEMIOTICS_REPO_USERNAME` and `SEMIOTICS_REPO_TOKEN` to the LFS server.
+  - For an SSH repository URL, semiotics runs the remote command `git-lfs-authenticate <path> download` over SSH, with the same key and the same host key check (SYNC-4). The response gives the LFS server URL and the headers to use.
+  - For a `file://` repository URL, semiotics reads the objects from `.git/lfs/objects/` in the source repository. There is no network access.
+- **LFS-5** semiotics must send the repository credentials only to the LFS server host. For each object, the batch response gives a download URL and headers. semiotics sends only these headers to that URL. It must not send the repository credentials to a different host.
+- **LFS-6** The LFS server URL and each download URL must use `https://`. semiotics refuses an `http://` URL.
+- **LFS-7** semiotics must compare the SHA-256 hash and the size of each object with the pointer. If they do not agree, semiotics deletes the object, does not publish the file, and writes the warning `W-LFS`.
+- **LFS-8** semiotics checks the size in the pointer before the download. If the size is more than the attachment limit (section 14.6), semiotics does not get the object. It writes the warning `W-FILE-SIZE`.
+- **LFS-9** semiotics keeps the objects in `/data/lfs/objects/<oid[0:2]>/<oid[2:4]>/<oid>`. semiotics checks the hash before it puts an object in this folder. It does not get an object again if it is in this folder with the correct size. After each successful build, semiotics deletes the objects that no kept build output uses.
+- **LFS-10** Errors:
+  - If the LFS server is not available, authentication fails, or the server returns a `5xx` status, the build fails with the error `E-LFS`. The live build does not change (G5). semiotics tries again with the sequence of SYNC-11.
+  - If the server says that an object does not exist (status `404` or `410` for the object), semiotics does not publish the file and writes the warning `W-LFS`.
+- **LFS-11** `semiotics build`, `check`, and `preview` do not use the network for LFS. If the source folder is a Git working tree, they read the objects from `.git/lfs/objects/`. A pointer without a local object gets the warning `W-LFS`.
+- **LFS-12** semiotics does not count the LFS objects in the build key. (Reason: the pointers in the commit identify the objects.)
+
+semiotics does not fetch Git submodules (SYNC-8, decision D6).
 
 ---
 
@@ -720,6 +755,8 @@ The built-in theme includes KaTeX and Mermaid as local files. It loads no script
 | `/robots.txt` | Robots file. |
 | `/_theme/...` | Theme static files. |
 | `/_semiotics/search.json` | Search index. |
+| `/graph/` | Global graph page (GRAPH-4). The prefix comes from `graph.path`. |
+| `/_semiotics/graph.json` | Graph data (GRAPH-1). |
 | `/_semiotics/health` | Liveness check. |
 | `/_semiotics/ready` | Readiness check. |
 | `/_semiotics/status` | Status. Needs the admin token. |
@@ -727,7 +764,7 @@ The built-in theme includes KaTeX and Mermaid as local files. It loads no script
 
 ### 11.3 URL conflicts and redirects
 
-- **URL-4** These routes are reserved: `/_theme/`, `/_semiotics/`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, and the tag prefix. If a note, a folder, or an attachment gets a reserved URL, the build fails with the error `E-ROUTE`. The error names the file and the configuration key that can solve the conflict.
+- **URL-4** These routes are reserved: `/_theme/`, `/_semiotics/`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, the tag prefix, and the graph prefix (with `features.graph: true`). If a note, a folder, or an attachment gets a reserved URL, the build fails with the error `E-ROUTE`. The error names the file and the configuration key that can solve the conflict.
 - **URL-5** If two files get the same URL, the file with the first path in byte order gets the URL. The other files get the suffix `-2`, `-3`, and so on. semiotics writes the warning `W-SLUG-COLLISION`. This rule also applies to `permalink` values.
 - **URL-6** A request for a note URL or a folder URL without the `/` at the end gets a `301` redirect to the URL with `/`.
 - **URL-7** Each `redirect_from` value gets a `301` redirect to its note. The slug URL of the home note gets a `301` redirect to `/`. A redirect target is always a path in the same site.
@@ -791,6 +828,22 @@ The theme gets the data in section 13.4 for each note page.
 
 - **NF-1** semiotics renders the theme template `404` to `404.html` in the build output. A request for an unknown URL gets this page with the status `404`.
 
+### 12.7 Graph view
+
+The graph view shows the published notes as nodes, and the links between them as lines. It is similar to the graph view of Obsidian.
+
+- **GRAPH-1** With `features.graph: true`, semiotics writes `/_semiotics/graph.json`. It has:
+  - `nodes`: one entry for each published note, with `id` (an integer), `url`, `title`, `tags`, and `folder` (the folder URL).
+  - `edges`: one entry for each pair of published notes where the first note links to the second note or embeds it. Each entry has `source` and `target` (node IDs).
+- **GRAPH-2** An edge occurs one time for each pair. A note that links to itself has no edge. An unresolved link has no edge. A link to an attachment has no edge (decision D12).
+- **GRAPH-3** `graph.json` must not contain data of a note that is not published (G4). A link from a published note to a note that is not published has no edge.
+- **GRAPH-4** semiotics renders the theme template `graph` to `/<graph.path>/`. `.Page.Kind` is `graph`. The page shows all nodes. With `features.graph: false`, semiotics does not write `graph.json` or the graph page.
+- **GRAPH-5** The note page of the built-in theme shows a local graph: the note, and the notes at a distance of `graph.depth` links or less, in the two directions.
+- **GRAPH-6** The built-in theme loads `graph.json` and the graph script only when the graph area is visible for the first time. (Reason: DEF-6.) The graph script is a local file (DEF-5). It is 40 KB or less after compression.
+- **GRAPH-7** A visitor can move and zoom the graph with a mouse, with touch, and with the keyboard. A click on a node, or `Enter` on a node, opens the note. The node of the current note has a different color.
+- **GRAPH-8** The graph is an addition to the page, not the only way to get its data. The note page shows the links of the note as text (`.Page.Outlinks` and `.Page.Backlinks`). The graph page has a text alternative that tells that the folder pages and the tag pages list the same notes. With JavaScript off, the graph area does not show.
+- **GRAPH-9** The global graph should show 5,000 nodes and 20,000 edges in 3 s or less on a current laptop, and then move at 30 frames each second or more. The built-in theme calculates the layout in a Web Worker, so that the page stays responsive while the layout changes.
+
 ---
 
 ## 13. Themes
@@ -814,6 +867,7 @@ my-theme/
 │   ├── tag.html            One tag.
 │   ├── tags.html           All tags.
 │   ├── 404.html            Page not found.
+│   ├── graph.html          Global graph page. Optional: the built-in template is the fallback.
 │   └── partials/           Shared parts, for example nav.html.
 └── static/                 Files that semiotics copies to /_theme/.
     ├── css/
@@ -860,13 +914,15 @@ The root value of each template has two fields: `.Site` and `.Page`.
 | `Params` | map | `theme.yml` params, with `theme.params` values over them. |
 | `Features` | map of bool | Values of `features`. |
 | `CustomCSS` | string | URL of the custom CSS file, or empty. |
+| `GraphURL`, `GraphDataURL` | string | URL of the global graph page and of `graph.json`. Empty with `features.graph: false`. Added in v1.2. |
+| `GraphDepth` | int | `graph.depth`. Added in v1.2. |
 | `Build` | Build | `.ID`, `.Commit` (full SHA), `.Time`, `.Version` (semiotics version). |
 
 **`.Page`**
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `Kind` | string | `home`, `note`, `folder`, `tag`, `tags`, or `404`. |
+| `Kind` | string | `home`, `note`, `folder`, `tag`, `tags`, `graph`, or `404`. |
 | `Title` | string | Page title. |
 | `URL` | string | Path, for example `/projects/my-note/`. |
 | `Permalink` | string | Absolute URL. |
@@ -875,6 +931,7 @@ The root value of each template has two fields: `.Site` and `.Page`.
 | `TOC` | []Heading | Each item has `.Level`, `.Text`, and `.ID`. |
 | `Tags` | []Tag | Tags of the note. |
 | `Backlinks` | []Page | Refer to PAGE-1. |
+| `Outlinks` | []Page | The published notes that the note links to or embeds. Each note occurs one time. Sorted by title. Added in v1.2. |
 | `Created`, `Updated` | Time | The zero value if not known. Use `.IsZero`. |
 | `Folder` | Folder | For a folder page: the folder. For a note: the folder that contains it. |
 | `Tag` | Tag | For a tag page: the tag. Else empty. |
@@ -964,18 +1021,19 @@ The poll timer thus also finds changes in a theme on a mounted volume.
 4. Read the frontmatter of each note. Apply the publish rules (section 9.2).
 5. Make the link index: paths, names, aliases, heading IDs, and block IDs.
 6. Read the dates from the Git history (section 9.5).
-7. Render the body of each published note to HTML. Resolve all links and embeds.
-8. Calculate backlinks, tags, and the folder tree.
-9. Load the theme. Render all pages.
-10. Copy the published attachments and the theme static files. If an attachment has the same content as in the live build, make a hard link to the file of the live build.
-11. Write the feed, the sitemap, the robots file, the search index, the redirect table, and the 404 page.
-12. For each text file larger than 1 KiB, write a gzip copy and a Brotli copy.
-13. Write `manifest.json`.
-14. Rename the temporary folder to `/data/builds/<build-id>/`.
-15. Make the new build output live (section 14.4).
-16. Delete the oldest build outputs. Keep `SEMIOTICS_BUILD_RETENTION` build outputs.
+7. Find the attachments that the published notes use. Get the Git LFS objects of the published files (section 7.5). (Reason: the render reads image sizes from the files, EMB-3.)
+8. Render the body of each published note to HTML. Resolve all links and embeds. For an incremental build, use the render cache (section 14.7).
+9. Calculate backlinks, tags, and the folder tree.
+10. Load the theme. Render all pages.
+11. Copy the published attachments and the theme static files. If an attachment has the same content as in the live build, make a hard link to the file of the live build.
+12. Write the feed, the sitemap, the robots file, the search index, the graph data, the redirect table, and the 404 page.
+13. For each text file larger than 1 KiB, write a gzip copy and a Brotli copy.
+14. Write `manifest.json`.
+15. Rename the temporary folder to `/data/builds/<build-id>/`.
+16. Make the new build output live (section 14.4).
+17. Delete the oldest build outputs. Keep `SEMIOTICS_BUILD_RETENTION` build outputs.
 
-Steps 7 and 9 can run in parallel for different notes.
+Steps 7, 8, and 10 can run in parallel for different files.
 
 ### 14.3 Build output layout
 
@@ -1006,6 +1064,7 @@ An error stops the build. The live build does not change. A warning does not sto
 | `E-ROUTE` | Error | A file has a reserved URL (URL-4). |
 | `E-CONTENT-ROOT` | Error | The content root does not exist. |
 | `E-IO` | Error | A file system error, for example a full disk. |
+| `E-LFS` | Error | semiotics cannot get Git LFS objects from the LFS server (LFS-10). |
 | `W-LINK-UNRESOLVED` | Warning | A link goes to a file that does not exist. |
 | `W-LINK-AMBIGUOUS` | Warning | A link agrees with more than one file. |
 | `W-LINK-FRAGMENT` | Warning | The heading or the block of a link does not exist. |
@@ -1014,7 +1073,7 @@ An error stops the build. The live build does not change. A warning does not sto
 | `W-SLUG-COLLISION` | Warning | Two files have the same URL. |
 | `W-EMBED-LIMIT` | Warning | An embed is too deep, or is in a cycle. |
 | `W-UNSUPPORTED` | Warning | Unsupported block or embed. |
-| `W-LFS` | Warning | A file is a Git LFS pointer. |
+| `W-LFS` | Warning | A file is a Git LFS pointer, and semiotics cannot publish its object (SYNC-9, LFS-7, LFS-10, LFS-11). |
 | `W-SUBMODULE` | Warning | The repository has a submodule. |
 | `W-FILE-SIZE` | Warning | A file is larger than the limit. |
 | `W-SYMLINK` | Warning | semiotics skipped a symbolic link. |
@@ -1035,6 +1094,26 @@ An error stops the build. The live build does not change. A warning does not sto
 | YAML alias expansion | Limited, to stop "billion laughs" input |
 
 A file that is larger than its limit is not published. semiotics writes the warning `W-FILE-SIZE`.
+
+### 14.7 Incremental builds
+
+An incremental build uses the results of the previous build for the parts that did not change. It is faster, and it makes the same output as a full build.
+
+- **INC-1** The `site/` folder of an incremental build must be equal, byte for byte, to the `site/` folder of a full build of the same commit, theme, and configuration. (Reason: an incremental build must never show old content.) The only exception is a value that comes from the build time, for example the `updated` value of a feed without dates.
+- **INC-2** semiotics keeps a render cache in `/data/cache/render/`. An entry holds the HTML of one note body, and a record of each lookup that the render did. A lookup is a link resolution, an embed, a heading ID, a block ID, an image size, or a tag URL.
+- **INC-3** semiotics can use a cache entry for a note only if these items did not change:
+  - The content of the note.
+  - The result of each lookup in the record, with the new link index.
+  - The content of each note and attachment that the note embeds, at all depths.
+  - The cache key: the semiotics version, the `markdown` and `urls` keys of `semiotics.yml`, `features.math`, `features.mermaid`, and the environment variables that change the output.
+  If one item changed, semiotics renders the note again.
+- **INC-4** semiotics renders all page templates for each build. (Reason: a change to one note can change the navigation, the backlinks, and the tag lists of many pages.)
+- **INC-5** If an output file has the same content as the file in the live build, semiotics makes a hard link to the file of the live build. It also makes hard links to the compressed copies, and does not compress the file again.
+- **INC-6** semiotics should read only the new commits for the dates (section 9.5), if the new tip comes after the previous tip in the history. If not (for example after a force-push), it reads the full history again.
+- **INC-7** These events start a full build: the first build, `SEMIOTICS_INCREMENTAL=false`, a `SIGHUP` trigger (TRIG-4), a cache key that changed, and a cache that semiotics cannot read. For a cache entry that semiotics cannot read, semiotics deletes the entry, renders the note again, and writes a log line at level `warn`.
+- **INC-8** After each successful build, semiotics deletes the cache entries that the build did not use.
+- **INC-9** `preview` keeps the render cache in memory, with the same rules. `build` and `check` always make a full build.
+- **INC-10** The status endpoint and the log line at the end of a build give the build type (`full` or `incremental`), and the number of notes that semiotics rendered and that it took from the cache.
 
 ---
 
@@ -1130,6 +1209,10 @@ Example status response:
     "time": "2026-12-19T21:22:00Z",
     "result": "ok",
     "errors": [],
+    "type": "incremental",
+    "notes_rendered": 3,
+    "notes_cached": 409,
+    "lfs_objects_downloaded": 2,
     "warnings": [
       { "code": "W-LINK-UNRESOLVED", "path": "Projects/Ideas.md", "line": 14, "message": "no file for [[Roadmap]]" }
     ]
@@ -1176,7 +1259,7 @@ The user ID 65532 must be able to write to `/data`. A new named Docker volume ge
 - **LOG-2** Each line has these items:
   - The time (RFC 3339, UTC).
   - The level.
-  - The component: `config`, `sync`, `build`, `http`, `webhook`, or `tls`.
+  - The component: `config`, `sync`, `lfs`, `build`, `http`, `webhook`, or `tls`.
   - A message.
   - Event fields, for example `build_id`, `commit`, `duration_ms`, `path`, and `code`.
 - **LOG-3** semiotics writes a line at the start and at the end of each sync and each build. The line at the end gives the result and the duration. semiotics writes one line for each warning.
@@ -1270,6 +1353,8 @@ The reference host has 2 vCPU, 2 GB RAM, and an SSD.
 | Time from push to live, with a webhook, 1,000 notes | 20 s or less |
 | Response time for a page on a local network, 95th percentile | 5 ms or less |
 | Time from start to ready, with a valid `/data/builds/current` | 2 s or less |
+| Incremental build of 10,000 notes after a change to one note | 10 s or less |
+| `preview` build of 1,000 notes after a change to one note | 1 s or less |
 | Compressed image size | 60 MB or less |
 
 ### 18.2 Compatibility
@@ -1543,6 +1628,24 @@ docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ js
 docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ json .Provenance }}'
 ```
 
+### 19.11 A vault with images in Git LFS
+
+`.gitattributes` in the vault:
+
+```text
+*.png filter=lfs diff=lfs merge=lfs -text
+*.jpg filter=lfs diff=lfs merge=lfs -text
+*.pdf filter=lfs diff=lfs merge=lfs -text
+```
+
+Nothing more is necessary for GitHub, GitLab, and Gitea over SSH or HTTPS. `SEMIOTICS_GIT_LFS` is `on` by default. semiotics gets only the objects of the attachments that published notes use. The deploy key or the token must have read access to the repository. Keep `/data` on a volume, so that semiotics does not get the objects again at each start.
+
+If the LFS server is on a different host, set its URL:
+
+```sh
+-e SEMIOTICS_LFS_URL=https://lfs.example.com/owner/notes
+```
+
 ---
 
 ## 20. Acceptance tests
@@ -1573,6 +1676,12 @@ docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ js
 | AT-22 | PREV-1 to PREV-3 | Run `preview`. Open a page. Change the note, then add a `semiotics.yml` that is not valid, then remove it. | The page loads again with the new text. The page shows the `E-CONFIG` error and keeps the previous content. The error goes away after the repair. |
 | AT-23 | EMB-3 | Embed a JPEG with EXIF orientation 6, a WebP, and an AVIF, with and without a width. | Each `img` has the `width` and `height` of the image as the browser shows it. With only a width, the height agrees with the aspect ratio. |
 | AT-24 | SEC-10 | Run the commands of section 19.10 on a release image. | `cosign verify` succeeds. The SBOM and the provenance show for each platform. |
+| AT-25 | LFS-1 to LFS-9 | Use a repository with images in Git LFS, over SSH and over HTTPS. One LFS image is not referenced. One object on the server has content that does not agree with its pointer. | The referenced images are in the site and have the correct hash. The server log shows no request for the image that is not referenced. The file with the incorrect object is not published, and the log has `W-LFS`. |
+| AT-26 | LFS-5, LFS-10 | Make the LFS server return download URLs on a second host. Then stop the LFS server and push a commit. | The second host gets no repository credentials. With the server stopped, the build fails with `E-LFS`, the live build does not change, and semiotics tries again. |
+| AT-27 | GRAPH-1 to GRAPH-3 | Build the privacy test repository and the repository in section 19.6 with `features.graph: true`. | `graph.json` does not contain `PRIVATE-7F3A`. Its edges agree with the links in the tables of section 19.6. |
+| AT-28 | GRAPH-4 to GRAPH-8 | Open the graph page and a note page in each browser of section 18.2. Use the keyboard only. Then turn JavaScript off. | The graph shows. Keyboard keys move and zoom the graph and open a note. With JavaScript off, the page is readable. axe-core finds no WCAG 2.2 AA violations. |
+| AT-29 | INC-1 to INC-8 | Apply a script of 50 commits to a test vault: edit, add, delete, and rename notes, change headings, block IDs, aliases, tags, embeds, and images, change `semiotics.yml`, and force-push. After each commit, make an incremental build and a full build. | Each pair of `site/` folders is equal, byte for byte. |
+| AT-30 | Section 18.1 | Change one note in a vault of 10,000 notes. | The incremental build meets the target of section 18.1. |
 
 The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of these locations:
 
@@ -1621,13 +1730,23 @@ The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of the
 - Signed images and SBOM (SEC-10).
 - AT-21 to AT-24 pass.
 
+### M4: v1.2
+
+- Git LFS (LFS-1 to LFS-12, decision D6).
+- Graph view (GRAPH-1 to GRAPH-9).
+- Incremental builds (INC-1 to INC-10).
+- AT-25 to AT-30 pass.
+
+All M4 changes add to the public interface (section 18.3). They do not remove or change an item. Thus M4 is a minor version.
+
+Suggested order of work: Git LFS, then incremental builds, then graph view. Each item can be a separate pull request.
+
 ### Candidates for a later milestone
 
 These items need a specification before work starts.
 
-- Graph view.
-- Incremental builds.
-- Git LFS (decision D6).
+- Git submodules (decision D6).
+- Tags and attachments as nodes in the graph view (decision D12).
 
 ---
 
@@ -1640,11 +1759,18 @@ These items need a specification before work starts.
 | D3 | TLS | Reverse proxy in v1. Built-in ACME in M3. | Built-in ACME in v1. |
 | D4 | Default SSH host key check | `accept-new` | `strict` |
 | D5 | Dataview and other plugin blocks | Hide, with a warning | Show as code |
-| D6 | Git LFS and submodules | Not in v1 | LFS in v1. Many vaults keep images in LFS. |
+| D6 | Git LFS and submodules | Not in v1. LFS in M4 (v1.2). Submodules later. | LFS in v1. Many vaults keep images in LFS. |
 | D7 | Case of URLs | Lowercase | Keep the case of the file name |
 | D8 | Theme from a separate Git repository | Not in v1. The theme is in the notes repository or on a mounted volume. | `SEMIOTICS_THEME_REPO_URL` in v1 |
 | D9 | `publish.css` from Obsidian Publish | Opt-in through `theme.custom_css` | Use `publish.css` automatically if it exists |
 | D10 | Image registry | `ghcr.io/loganrf/semiotics` | Docker Hub |
+| D11 | Default of `features.graph` | `true`. The page size does not increase, because the graph loads only when it is visible (GRAPH-6). | `false`. The owner turns it on. |
+| D12 | Nodes in the graph | Published notes only | Also tags and attachments, as in Obsidian, with settings to show them |
+| D13 | Default of `SEMIOTICS_GIT_LFS` | `on`. A pointer file is not useful on a site. | `off`. No change from v1.1. |
+| D14 | LFS server from `.lfsconfig` | Not read. Use `SEMIOTICS_LFS_URL`. (Reason: a commit could send the credentials to a different host.) | Read `.lfsconfig`, but send credentials only to the host of the repository URL |
+| D15 | LFS server not available | Build error `E-LFS`. The live build does not change. | Warning. Publish the site without the files. |
+| D16 | Default of `SEMIOTICS_INCREMENTAL` | `true`. AT-29 proves the output is the same. | `false` for one minor version, then `true` |
+| D17 | Graph layout code | A copy of `d3-force` (ISC license) in the built-in theme, with a canvas renderer | Own small force layout. No third-party code. |
 
 ---
 

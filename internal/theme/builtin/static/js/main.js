@@ -141,6 +141,42 @@
     });
   }
 
+  /* ---- Graph view: load the scripts when a graph area is visible (GRAPH-6) ---- */
+  var graphs = $$("[data-graph]");
+  if (graphs.length && window.fetch) {
+    var graphState = 0; // 0: not loaded, 1: loading, 2: loaded
+    var loadGraph = function (box) {
+      box.setAttribute("data-visible", "");
+      if (graphState === 2) {
+        if (window.semioticsGraph) window.semioticsGraph.start(box);
+        return;
+      }
+      if (graphState === 1) return;
+      graphState = 1;
+      var urls = (box.getAttribute("data-scripts") || "").split(" ").filter(Boolean);
+      var next = function () {
+        var u = urls.shift();
+        if (!u) { graphState = 2; return; }
+        var sc = document.createElement("script");
+        sc.src = u;
+        sc.onload = next;
+        document.head.appendChild(sc);
+      };
+      next();
+    };
+    graphs.forEach(function (box) {
+      box.hidden = false;
+      if (!window.IntersectionObserver) { loadGraph(box); return; }
+      var io = new IntersectionObserver(function (entries) {
+        if (entries.some(function (e) { return e.isIntersecting; })) {
+          io.disconnect();
+          loadGraph(box);
+        }
+      }, { rootMargin: "200px" });
+      io.observe(box);
+    });
+  }
+
   /* ---- Wide tables scroll horizontally ---- */
   $$(".content table").forEach(function (t) {
     var p = t.parentNode;

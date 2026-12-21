@@ -19,6 +19,7 @@ import (
 	"github.com/loganrf/semiotics/internal/build"
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/gitsync"
+	"github.com/loganrf/semiotics/internal/lfs"
 	"github.com/loganrf/semiotics/internal/server"
 	"github.com/loganrf/semiotics/internal/version"
 )
@@ -44,6 +45,9 @@ type Service struct {
 
 	// Sync gets the repository. Tests can replace it.
 	Sync func(ctx context.Context, o gitsync.Options) (gitsync.Result, error)
+	// LFSSource gives the Git LFS objects. Nil: the source for the
+	// repository URL. Tests can replace it.
+	LFSSource lfs.Source
 	// RetryDelays is the retry sequence. Change it only before Run.
 	RetryDelays []time.Duration
 
@@ -90,6 +94,11 @@ type BuildEvent struct {
 	Result   string             `json:"result"`
 	Errors   []build.Diagnostic `json:"errors"`
 	Warnings []build.Diagnostic `json:"warnings"`
+	// INC-10 and section 7.5.
+	Type          string `json:"type,omitempty"`
+	NotesRendered int    `json:"notes_rendered"`
+	NotesCached   int    `json:"notes_cached"`
+	LFSDownloaded int    `json:"lfs_objects_downloaded"`
 }
 
 // New makes a service.
@@ -276,19 +285,7 @@ func (s *Service) job(ctx context.Context, force bool) bool {
 	log := s.Log.With("component", "sync")
 	start := time.Now()
 	log.Info("start", "repo", config.RedactURL(s.Env.RepoURL), "branch", s.Env.Branch)
-	res, err := s.Sync(ctx, gitsync.Options{
-		URL:              s.Env.RepoURL,
-		Branch:           s.Env.Branch,
-		SSHKeyFile:       s.Env.SSHKeyFile,
-		SSHKeyPassphrase: s.Env.SSHKeyPassphrase,
-		HostKeyCheck:     s.Env.HostKeyCheck,
-		KnownHostsFile:   s.Env.KnownHostsFile,
-		StateKnownHosts:  filepath.Join(s.stateDir(), "known_hosts"),
-		Username:         s.Env.RepoUsername,
-		Token:            s.Env.RepoToken,
-		Depth:            s.Env.GitDepth,
-		Dir:              s.repoDir(),
-	})
+	res, err := s.Sync(ctx, s.syncOptions())
 	now := time.Now().UTC()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -320,12 +317,67 @@ func (s *Service) job(ctx context.Context, force bool) bool {
 		log.Info("no change", "commit", res.Commit) // BLD-1
 		return false
 	}
-	s.build(ctx, res.Commit, key)
-	return false
+	// LFS-10: after E-LFS, try again with the sequence of SYNC-11.
+	return s.build(ctx, res.Commit, key, force)
+}
+
+func (s *Service) syncOptions() gitsync.Options {
+	return gitsync.Options{
+		URL:              s.Env.RepoURL,
+		Branch:           s.Env.Branch,
+		SSHKeyFile:       s.Env.SSHKeyFile,
+		SSHKeyPassphrase: s.Env.SSHKeyPassphrase,
+		HostKeyCheck:     s.Env.HostKeyCheck,
+		KnownHostsFile:   s.Env.KnownHostsFile,
+		StateKnownHosts:  filepath.Join(s.stateDir(), "known_hosts"),
+		Username:         s.Env.RepoUsername,
+		Token:            s.Env.RepoToken,
+		Depth:            s.Env.GitDepth,
+		Dir:              s.repoDir(),
+	}
+}
+
+func (s *Service) lfsStore() *lfs.Store {
+	return &lfs.Store{Dir: filepath.Join(s.Env.DataDir, "lfs", "objects")}
+}
+
+// lfsFetcher returns the Git LFS fetcher, or nil if Git LFS is off.
+func (s *Service) lfsFetcher() (*lfs.Fetcher, error) {
+	if !s.Env.GitLFS {
+		return nil, nil
+	}
+	if s.LFSSource != nil {
+		return &lfs.Fetcher{Store: s.lfsStore(), Source: s.LFSSource}, nil
+	}
+	src, err := gitsync.LFSSource(s.syncOptions(), s.Env.LFSURL)
+	if err != nil {
+		return nil, err
+	}
+	return &lfs.Fetcher{Store: s.lfsStore(), Source: src}, nil
+}
+
+// pruneLFS deletes the LFS objects that no kept build output uses (LFS-9).
+func (s *Service) pruneLFS(log *slog.Logger) {
+	keep := map[string]bool{}
+	for _, id := range s.Store.List() {
+		m, err := build.ReadManifest(filepath.Join(s.Store.Dir, id))
+		if err != nil {
+			return // do not delete objects that a build can need
+		}
+		for _, oid := range m.LFSObjects {
+			keep[oid] = true
+		}
+	}
+	if n, err := s.lfsStore().Prune(keep); err != nil {
+		log.Warn("cannot delete old Git LFS objects", "err", err)
+	} else if n > 0 {
+		log.Debug("deleted old Git LFS objects", "count", n)
+	}
 }
 
 // build makes a build output and makes it live if the build has no errors.
-func (s *Service) build(ctx context.Context, commit, key string) {
+// It returns true after the error E-LFS, so that the job queue tries again.
+func (s *Service) build(ctx context.Context, commit, key string, force bool) (retry bool) {
 	s.setState("building")
 	log := s.Log.With("component", "build")
 	start := time.Now()
@@ -340,29 +392,50 @@ func (s *Service) build(ctx context.Context, commit, key string) {
 	id := s.Store.NewID(commit, start)
 	log.Info("start", "build_id", id, "commit", commit)
 	prev := ""
-	if live := s.Server.Live(); live != nil {
+	live := s.Server.Live()
+	if live != nil {
 		prev = live.Dir
 	}
+	fetcher, err := s.lfsFetcher()
+	if err != nil {
+		log.Error("failed", "build_id", id, "code", "E-LFS", "err", redactErr(err, s.Env))
+		s.mu.Lock()
+		s.st.LastBuild = &BuildEvent{Time: time.Now().UTC(), Result: "error",
+			Errors:   []build.Diagnostic{{Code: "E-LFS", Message: redactErr(err, s.Env)}},
+			Warnings: []build.Diagnostic{}}
+		s.mu.Unlock()
+		return false
+	}
+	var cache build.RenderCache
+	if s.Env.Incremental {
+		cache = &build.DirCache{Dir: filepath.Join(s.Env.DataDir, "cache", "render")}
+	}
 	res := build.Run(build.Input{
-		RepoRoot: s.repoDir(),
-		Env:      s.Env,
-		Commit:   commit,
-		Dates:    dates,
-		BuildID:  id,
-		BuildKey: key,
-		OutDir:   s.Store.TempDir(id),
-		Write:    true,
-		Logger:   s.Log,
-		CacheDir: filepath.Join(s.stateDir(), "compress-cache"),
-		Previous: prev,
+		Ctx:         ctx,
+		LFS:         fetcher,
+		RenderCache: cache,
+		FullBuild:   force || live == nil, // INC-7
+		RepoRoot:    s.repoDir(),
+		Env:         s.Env,
+		Commit:      commit,
+		Dates:       dates,
+		BuildID:     id,
+		BuildKey:    key,
+		OutDir:      s.Store.TempDir(id),
+		Write:       true,
+		Logger:      s.Log,
+		CacheDir:    filepath.Join(s.stateDir(), "compress-cache"),
+		Previous:    prev,
 	})
 	if ctx.Err() != nil {
 		s.Store.Discard(id)
 		log.Info("stopped", "build_id", id)
-		return
+		return false
 	}
+	redactDiags(res.Errors, s.Env)
 	LogDiagnostics(log, res)
-	ev := &BuildEvent{Time: time.Now().UTC(), Errors: nonNil(res.Errors), Warnings: nonNil(res.Warnings)}
+	ev := &BuildEvent{Time: time.Now().UTC(), Errors: nonNil(res.Errors), Warnings: nonNil(res.Warnings),
+		Type: res.Type, NotesRendered: res.NotesRendered, NotesCached: res.NotesCached, LFSDownloaded: res.LFSDownloaded}
 	defer func() {
 		s.mu.Lock()
 		s.st.LastBuild = ev
@@ -373,7 +446,12 @@ func (s *Service) build(ctx context.Context, commit, key string) {
 		ev.Result = "error"
 		log.Error("failed", "build_id", id, "errors", len(res.Errors), "warnings", len(res.Warnings),
 			"duration_ms", time.Since(start).Milliseconds())
-		return
+		for _, e := range res.Errors {
+			if e.Code == "E-LFS" {
+				return true
+			}
+		}
+		return false
 	}
 	dir, err := s.Store.Commit(id)
 	if err != nil {
@@ -381,16 +459,21 @@ func (s *Service) build(ctx context.Context, commit, key string) {
 		ev.Result = "error"
 		ev.Errors = append(ev.Errors, build.Diagnostic{Code: "E-IO", Message: err.Error()})
 		log.Error("cannot make the build live", "build_id", id, "code", "E-IO", "err", err)
-		return
+		return false
 	}
-	live := &server.Live{ID: id, Dir: dir, Manifest: res.Manifest}
+	live = &server.Live{ID: id, Dir: dir, Manifest: res.Manifest}
 	s.Server.SetLive(live)
 	s.setLiveStatus(live)
 	ev.Result = "ok"
-	log.Info("complete", "build_id", id, "notes", res.Manifest.Notes,
+	log.Info("complete", "build_id", id, "notes", res.Manifest.Notes, "type", res.Type,
+		"notes_rendered", res.NotesRendered, "notes_cached", res.NotesCached,
+		"lfs_objects_downloaded", res.LFSDownloaded,
 		"warnings", len(res.Warnings), "duration_ms", time.Since(start).Milliseconds())
 	for _, old := range s.Store.Prune() {
 		log.Debug("deleted an old build output", "build_id", old)
+	}
+	if s.Env.GitLFS {
+		s.pruneLFS(log)
 	}
 	// Remove the old builds that BLD-5 kept, later.
 	go func() {
@@ -400,6 +483,14 @@ func (s *Service) build(ctx context.Context, commit, key string) {
 			s.Store.Prune()
 		}
 	}()
+	return false
+}
+
+// redactDiags removes secrets from error messages (CFG-2).
+func redactDiags(ds []build.Diagnostic, env *config.Env) {
+	for i := range ds {
+		ds[i].Message = redactErr(fmt.Errorf("%s", ds[i].Message), env)
+	}
 }
 
 // LogDiagnostics writes one line for each error and each warning (LOG-3).
@@ -450,6 +541,7 @@ func (s *Service) buildKey(commit string) (string, error) {
 		{"domain", e.Domain}, {"scheme", e.Scheme}, {"content_root", e.ContentRoot},
 		{"home", e.HomeNote}, {"theme", e.ThemePath}, {"csp", fmt.Sprint(e.CSPSet, e.CSP)},
 		{"strict", fmt.Sprint(e.Strict)}, {"depth", fmt.Sprint(e.GitDepth)},
+		{"lfs", fmt.Sprint(e.GitLFS)}, {"lfs_url", e.LFSURL},
 	} {
 		fmt.Fprintf(h, "%s\x00%s\x00", kv[0], kv[1])
 	}

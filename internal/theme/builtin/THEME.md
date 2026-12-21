@@ -100,3 +100,7 @@ ends, mitered corners, straight lines and true circles, in `currentColor`.
 
 The favicon is a new drawing in `ink`, `paper` and `signal`. It is not the
 design system mark.
+
+## Graph view
+
+The graph uses `--graph-edge` (`rule-strong`), `--graph-node` (`ink-muted`), `--graph-current` (`signal`, a fill), and `--graph-text` (`ink`). `static/js/graph.js` reads them, and reads them again when the color scheme changes.

@@ -54,6 +54,9 @@ type Site struct {
 	FeedSort    string // updated | created
 	FeedLimit   int
 	FeedContent string // summary | full
+
+	GraphPath  string // URL prefix of the global graph page (GRAPH-4)
+	GraphDepth int    // depth of the local graph (GRAPH-5)
 }
 
 // Problem is a configuration error or warning with its location.
@@ -71,7 +74,7 @@ func (p Problem) Error() string {
 }
 
 // FeatureNames are the keys of features in semiotics.yml.
-var FeatureNames = []string{"backlinks", "toc", "search", "feed", "math", "mermaid"}
+var FeatureNames = []string{"backlinks", "toc", "search", "feed", "math", "mermaid", "graph"}
 
 // schema describes semiotics.yml. A leaf is a kind name.
 var schema = map[string]any{
@@ -95,6 +98,10 @@ var schema = map[string]any{
 	},
 	"features": map[string]any{
 		"backlinks": "bool", "toc": "bool", "search": "bool", "feed": "bool", "math": "bool", "mermaid": "bool",
+		"graph": "bool",
+	},
+	"graph": map[string]any{
+		"path": "string", "depth": "int",
 	},
 	"feed": map[string]any{
 		"include": "list", "sort": "string", "limit": "int", "content": "string",
@@ -122,6 +129,8 @@ func DefaultSite() *Site {
 		FeedSort:           "updated",
 		FeedLimit:          20,
 		FeedContent:        "summary",
+		GraphPath:          "graph",
+		GraphDepth:         1,
 	}
 	for _, f := range FeatureNames {
 		s.Features[f] = true
@@ -209,6 +218,10 @@ func parseSite(data []byte, s *Site) (errs, warns []Problem) {
 			Limit   *int     `yaml:"limit"`
 			Content *string  `yaml:"content"`
 		} `yaml:"feed"`
+		Graph struct {
+			Path  *string `yaml:"path"`
+			Depth *int    `yaml:"depth"`
+		} `yaml:"graph"`
 	}
 	if err := root.Decode(&raw); err != nil {
 		return []Problem{{Key: SiteFile, Message: err.Error()}}, warns
@@ -261,6 +274,10 @@ func parseSite(data []byte, s *Site) (errs, warns []Problem) {
 		s.FeedLimit = *raw.Feed.Limit
 	}
 	setStr(&s.FeedContent, raw.Feed.Content)
+	setStr(&s.GraphPath, raw.Graph.Path)
+	if raw.Graph.Depth != nil {
+		s.GraphDepth = *raw.Graph.Depth
+	}
 	return errs, warns
 }
 
@@ -362,6 +379,17 @@ func (s *Site) validate() []Problem {
 		errs = append(errs, Problem{Key: "urls.tags_path", Message: fmt.Sprintf("%q must be one URL segment of letters, digits, '-' or '_', and must not start with '_'", s.TagsPath)})
 	} else {
 		s.TagsPath = tp
+	}
+	gp := strings.Trim(s.GraphPath, "/")
+	if gp == "" || strings.Contains(gp, "/") || slug.Segment(gp, false) != gp || strings.HasPrefix(gp, "_") {
+		errs = append(errs, Problem{Key: "graph.path", Message: fmt.Sprintf("%q must be one URL segment of letters, digits, '-' or '_', and must not start with '_'", s.GraphPath)})
+	} else if gp == s.TagsPath {
+		errs = append(errs, Problem{Key: "graph.path", Message: "must not be the same as urls.tags_path"})
+	} else {
+		s.GraphPath = gp
+	}
+	if s.GraphDepth < 1 || s.GraphDepth > 3 {
+		errs = append(errs, Problem{Key: "graph.depth", Message: fmt.Sprintf("%d must be 1, 2, or 3", s.GraphDepth)})
 	}
 	cr, err := CleanRel(s.ContentRoot)
 	if err != nil {
