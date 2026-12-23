@@ -11,7 +11,7 @@ The full specification is in [SPEC.md](SPEC.md).
 ## Quick start
 
 1. Put your notes in a Git repository.
-2. Make a deploy key that can only read the repository (SPEC.md, section 19.3). The key file must be readable by the user ID 65532.
+2. Make a deploy key that can only read the repository (SPEC.md, section 19.3). The key file must be readable by the user ID 65532. If your container manager keeps secrets as environment variables, refer to [SSH key from an environment variable](#ssh-key-from-an-environment-variable).
 3. Start the container:
 
    ```sh
@@ -34,7 +34,8 @@ The full specification is in [SPEC.md](SPEC.md).
 | `SEMIOTICS_DOMAIN` | Domain of the site, for example `notes.example.com`. Necessary. |
 | `SEMIOTICS_REPO_URL` | Repository URL: `git@host:path`, `ssh://`, `https://`, or `file://`. Necessary. |
 | `SEMIOTICS_REPO_BRANCH` | Branch to publish. The default is the default branch of the remote. |
-| `SEMIOTICS_SSH_KEY_FILE` | SSH key for the repository. The default is `/run/secrets/semiotics_ssh_key`. |
+| `SEMIOTICS_SSH_KEY` | SSH key for the repository, as text. For secret stores that give environment variables, for example Dockhand. |
+| `SEMIOTICS_SSH_KEY_FILE` | SSH key file for the repository. The default is `/run/secrets/semiotics_ssh_key`. Do not set it together with `SEMIOTICS_SSH_KEY`. |
 | `SEMIOTICS_REPO_TOKEN` | Token for a private HTTPS repository. |
 | `SEMIOTICS_HOME_NOTE` | Note for the home page, for example `Home.md`. |
 | `SEMIOTICS_THEME_PATH` | Theme folder. A relative path is in the repository. |
@@ -70,6 +71,33 @@ Then open `http://localhost:8080/`. When you save a note, the page in the browse
 docker run --rm -p 127.0.0.1:8080:8080 -v ~/notes:/src:ro \
   ghcr.io/loganrf/semiotics:latest preview --source /src --host 0.0.0.0
 ```
+
+## SSH key from an environment variable
+
+Some container managers, for example Dockhand and Portainer, keep secrets as stack variables and cannot mount a file. Put the private deploy key in `SEMIOTICS_SSH_KEY`:
+
+```yaml
+services:
+  semiotics:
+    image: ghcr.io/loganrf/semiotics:1
+    environment:
+      SEMIOTICS_DOMAIN: notes.example.com
+      SEMIOTICS_REPO_URL: git@github.com:example/notes.git
+      SEMIOTICS_SSH_KEY: ${SEMIOTICS_SSH_KEY}
+    volumes:
+      - semiotics-data:/data
+volumes:
+  semiotics-data:
+```
+
+In Dockhand, add `SEMIOTICS_SSH_KEY` to the stack variables, mark it as a secret, and paste the key. semiotics accepts these forms of the value:
+
+- The key file as it is, with line breaks.
+- The key on one line, with `\n` in place of each line break: `awk '{printf "%s\\n", $0}' deploy_key`.
+- The key on one line, with spaces in place of the line breaks.
+- The base64 encoding of the key file: `base64 -w0 deploy_key` (on macOS, `base64 -i deploy_key`).
+
+semiotics checks the key at start-up. If the key is not valid, the container stops, and the log names the variable but does not show the key. A user who can run `docker inspect` can read environment variables, so use a secret file if your container manager can mount one. SPEC.md, section 6.3.1 has the details.
 
 ## TLS without a reverse proxy
 

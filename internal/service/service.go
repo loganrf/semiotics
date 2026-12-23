@@ -326,6 +326,7 @@ func (s *Service) syncOptions() gitsync.Options {
 		URL:              s.Env.RepoURL,
 		Branch:           s.Env.Branch,
 		SSHKeyFile:       s.Env.SSHKeyFile,
+		SSHKey:           s.Env.SSHKey,
 		SSHKeyPassphrase: s.Env.SSHKeyPassphrase,
 		HostKeyCheck:     s.Env.HostKeyCheck,
 		KnownHostsFile:   s.Env.KnownHostsFile,
