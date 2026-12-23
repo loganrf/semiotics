@@ -3,11 +3,11 @@
 | Item | Value |
 | --- | --- |
 | Status | Draft |
-| Version | 0.4 |
-| Date | 2026-12-21 |
-| Scope | semiotics v1, with milestones M3 (v1.1), M4 (v1.2), and M5 (v1.3) |
+| Version | 0.5 |
+| Date | 2026-12-23 |
+| Scope | semiotics v1, with milestones M3 (v1.1), M4 (v1.2), M5 (v1.3), and M6 (v1.4) |
 
-This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Version 0.4 adds the requirements of milestone M5: the SSH key in an environment variable (section 6.3.1). Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4. Decisions D18 to D20 are for M5.
+This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Version 0.4 adds the requirements of milestone M5: the SSH key in an environment variable (section 6.3.1). Version 0.5 adds the requirements of milestone M6: bases (section 12.8). Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4. Decisions D18 to D20 are for M5. Decisions D21 to D26 are for M6. Logan confirmed D21 to D26 on 2026-12-23. D24 defers the `map` layout to a later version.
 
 ## Contents
 
@@ -34,6 +34,7 @@ This document specifies semiotics v1. Version 0.2 adds the requirements of miles
 21. [Milestones](#21-milestones)
 22. [Decisions to confirm](#22-decisions-to-confirm)
 - [Appendix A. Implementation notes](#appendix-a-implementation-notes-non-normative)
+- [Appendix B. Base functions](#appendix-b-base-functions)
 
 ---
 
@@ -60,6 +61,7 @@ The main input is an Obsidian vault. A plain folder of Markdown files also works
 - User accounts, login, or access control for pages. All published pages are public.
 - More than one site in one container. Run one container for each site.
 - Output of Obsidian plugins (Dataview, Tasks queries, Excalidraw) and Canvas files. Refer to section 10.9.
+- Bases. Milestone M6 adds them (section 12.8).
 - Comments, analytics, or other third-party services.
 - Graph view. Milestone M4 adds it (section 12.7).
 - Incremental builds. Milestone M4 adds them (section 14.7).
@@ -102,6 +104,7 @@ The main input is an Obsidian vault. A plain folder of Markdown files also works
 | Trigger | An event that starts a sync: the process start, the poll timer, a webhook call, or a signal. |
 | Owner | The person who runs semiotics and writes the notes. |
 | Visitor | A person or a program that reads the site. |
+| Base | An Obsidian Bases query: a `.base` file or a `base` code block. It shows notes as a table, cards, a list, or a kanban board (section 12.8). |
 
 ---
 
@@ -346,6 +349,7 @@ features:
   math: true
   mermaid: true
   graph: true               # Graph view (section 12.7).
+  bases: true               # Bases (section 12.8). Added in v1.4.
 
 feed:
   include: ["**"]            # Patterns of notes for the feed.
@@ -356,6 +360,11 @@ feed:
 graph:
   path: graph                # URL prefix of the global graph page.
   depth: 1                   # Depth of the local graph on a note page. 1 to 3.
+
+bases:                       # Added in v1.4. Refer to section 12.8.
+  pages: referenced          # referenced | none. Pages for base files.
+  max_rows: 1000             # Rows in a view without a limit. 1 to 10000.
+  private_properties: []     # Frontmatter properties that a base must not read or show.
 ```
 
 Patterns use the gitignore syntax. They are relative to the repository root.
@@ -512,6 +521,7 @@ The endpoint is `POST /_semiotics/webhook`.
 - `semiotics.yml`.
 - The theme folder, if it is in the content root.
 - `*.canvas` and `*.excalidraw.md` files. v1 does not support them.
+- `*.base` files as attachments. A base file is never copied to the build output (BASE-1). With `features.bases: true`, semiotics reads base files for base embeds and base pages (section 12.8).
 - Symbolic links (SEC-2).
 - Files outside the content root.
 - Files larger than the limits in section 14.6.
@@ -658,6 +668,7 @@ Section 19.6 has examples.
 | Video | `mp4`, `webm`, `ogv`, `mov` | `<video controls>` |
 | PDF | `pdf` | `<iframe>` with a link to the file as fallback. A `#page=N` part stays on the URL. |
 | Note | `md`, or no extension | The rendered content of the note. |
+| Base | `base` | The base output (section 12.8). Added in v1.4. |
 | Other | All other extensions | A link to the file. |
 
 - **EMB-1** In a file embed, a value after `|` with the form `W` sets the width in pixels. A value with the form `WxH` sets the width and the height. A different value is the alt text of the image.
@@ -738,6 +749,7 @@ The built-in theme includes KaTeX and Mermaid as local files. It loads no script
 - **HTML-1** With `markdown.raw_html: true`, semiotics copies HTML from notes to the output without change. With `false`, semiotics escapes the HTML.
 - **HTML-2** These code block languages come from Obsidian plugins: `dataview`, `dataviewjs`, `tasks`, `query`. With `unsupported_blocks: hide`, semiotics removes these blocks and writes one warning `W-UNSUPPORTED` for each note. With `code`, semiotics shows them as usual code blocks.
 - **HTML-3** An embed of a `.canvas` file or an `.excalidraw.md` file gives the output of LINK-6, and the warning `W-UNSUPPORTED`.
+- **HTML-4** A code block with the language `base` is a base block (section 12.8). It never shows as a code block (BASE-2).
 
 ---
 
@@ -773,6 +785,7 @@ The built-in theme includes KaTeX and Mermaid as local files. It loads no script
 | `/<note path>/` | Note page. |
 | `/<folder path>/` | Folder page. |
 | `/<attachment path>` | Attachment. |
+| `/<base path>/` | Base page (BASE-40). Added in v1.4. |
 | `/tags/` | List of all tags. The prefix comes from `urls.tags_path`. |
 | `/tags/<tag path>/` | Tag page. |
 | `/feed.xml` | Atom feed. |
@@ -869,6 +882,183 @@ The graph view shows the published notes as nodes, and the links between them as
 - **GRAPH-8** The graph is an addition to the page, not the only way to get its data. The note page shows the links of the note as text (`.Page.Outlinks` and `.Page.Backlinks`). The graph page has a text alternative that tells that the folder pages and the tag pages list the same notes. With JavaScript off, the graph area does not show.
 - **GRAPH-9** The global graph should show 5,000 nodes and 20,000 edges in 3 s or less on a current laptop, and then move at 30 frames each second or more. The built-in theme calculates the layout in a Web Worker, so that the page stays responsive while the layout changes.
 
+### 12.8 Bases
+
+Obsidian Bases (a core plugin of Obsidian 1.9 and later) shows notes as a table, cards, a list, or a kanban board. A base selects notes with filters, calculates formulas, and sorts and groups the results. semiotics renders bases at build time to static HTML. It is similar to the reading view of a base in Obsidian. A visitor cannot edit a base or the notes in it.
+
+Added in v1.4 (milestone M6). Before v1.4, semiotics handles a base as an attachment or as a code block. Thus a link or an embed can publish the YAML source of the base. Refer to the CAUTION at the end of section 12.8.1.
+
+#### 12.8.1 Base sources and publication
+
+| Source | Example | Name in this section |
+| --- | --- | --- |
+| A file with the extension `.base` in the content root | `Reading/Books.base` | Base file |
+| A fenced code block with the language `base` in a note | ` ```base ` | Base block |
+| An embed of a base file | `![[Books.base]]`, `![[Books.base#Shelf]]` | Base embed |
+
+A base file and a base block contain YAML with the keys `filters`, `formulas`, `properties`, `summaries`, and `views`, as the Obsidian Help documents them ("Bases syntax").
+
+- **BASE-1** A base file is not a note and not an attachment. PUB-4 does not apply to it. semiotics must never copy a base file to the build output, also with `publish.attachments: all`.
+- **BASE-2** The YAML source of a base must not appear in any file of the build output. This includes the filter expressions, the formula expressions, the summary expressions, and the property keys and the view keys that are not shown. It includes HTML comments, `data-*` attributes, JSON, the search index, and the feed. It applies to a base file and to a base block, with `features.bases` `true` or `false`, with `markdown.unsupported_blocks: code`, and when the base has an error. (Reason: a filter can contain the names of private folders, tags, notes, and properties.)
+- **BASE-3** A base file is available if section 9.1 and `publish.exclude` do not exclude it. A base file that is not available gives the same output as a file that does not exist: a base embed gives the output of LINK-6, and a link gives the output of LINK-6.
+- **BASE-4** With `bases.pages: referenced`, an available base file gets a base page (section 12.8.6) only if a published note links to it or embeds it. With `none`, no base file gets a page. A link to a base file without a page gives the output of LINK-6. Mode `opt-in` does not change this rule: the base page shows only published data (BASE-6).
+- **BASE-5** With `features.bases: false`:
+  - A base block obeys HTML-2 as an unsupported block. With `unsupported_blocks: code`, semiotics removes the block also, because of BASE-2.
+  - A base embed gives the output of HTML-3 and the warning `W-UNSUPPORTED`.
+  - A link to a base file gives the output of LINK-6.
+  - No base file gets a page.
+
+> **CAUTION:** semiotics versions before v1.4 publish a base file as an attachment when a published note links to it or embeds it, and show a base block as code. If you use an older version with a vault that has bases, add `"*.base"` to `publish.exclude`, and remove base blocks from published notes.
+
+#### 12.8.2 Query data
+
+The query data is the data that a base can read. It has one row for each published note.
+
+- **BASE-6** The rows of a base are the published notes only. A note that is not published must not have an effect on the base output. Thus two vaults that are different only in content that is not published must give the same base output, byte for byte. This applies to rows, cells, groups, group counts, summaries, result counts, the "no results" text, and errors. (Reason: G4, PUB-5. A count or a group name can tell a visitor that a private note exists.)
+- **BASE-7** semiotics evaluates the filters of a base only for published notes. It must not evaluate a filter or a formula with the data of a note that is not published.
+- **BASE-8** In v1.4, attachments are not rows (decision D23). `file.ext` is always `md` for a row.
+- **BASE-9** Each lookup to a different file must see only published notes and published attachments. A file that is not published gives the same result as a file that does not exist. This applies to:
+  - `file(path)`, `link(path)`, `link.asFile()`, `image(path)`.
+  - `file.links`, `file.embeds`, `file.backlinks`, `file.hasLink()`, `link.linksTo()`.
+  - `this` (section 12.8.3).
+- **BASE-10** `file.links` and `file.embeds` contain the links and embeds of the note body, in the order of the text. A link to a note that is not published is an unresolved link, as in LINK-6. `file.hasLink()` and `link.linksTo()` compare resolved targets only. An unresolved link agrees with no file.
+- **BASE-11** `file.backlinks` contains only published notes (PAGE-1).
+- **BASE-12** File properties come from the semiotics data, not from the file system:
+
+| Property | Value |
+| --- | --- |
+| `file.name` | File name with `.md`. |
+| `file.basename` | File name without `.md`. |
+| `file.path` | Path relative to the content root. |
+| `file.folder` | Folder path relative to the content root. Empty for the content root. |
+| `file.ext` | `md`. |
+| `file.size` | Size of the note file in bytes. |
+| `file.ctime` | `created` date (DATE-1). Empty if not known. |
+| `file.mtime` | `updated` date (DATE-2). Empty if not known. |
+| `file.tags` | Tags of the note: frontmatter tags and inline tags. |
+| `file.properties` | The frontmatter values, without the properties in `bases.private_properties`. |
+
+  semiotics must not use the modification time or the creation time of a file (DATE-3).
+- **BASE-13** `bases.private_properties` is a list of frontmatter property names. A base must not read or show these properties. A reference to one of them gives an empty value, the same as a property that does not exist. Comparisons ignore case. (Reason: frontmatter can hold values that the owner uses in Obsidian, but does not want on the site, for example contact data. Without this key, one column in a base can show such a value for all notes.)
+- **BASE-14** semiotics must not write a file or a field that holds the query data, for example a JSON file for a client-side query. The build output contains only the cells that the views show. (Reason: a client-side data set would send all properties of all notes to each visitor.)
+- **BASE-15** A base does not add backlinks, graph edges (GRAPH-1), or tag counts. A link in a cell does not make the target note a backlink source. (Reason: Obsidian does the same. A base can list many notes, and the backlinks would then be noise.)
+- **BASE-16** A link in a cell to a published attachment counts as a reference for PUB-4. Thus `publish.attachments: referenced` publishes a cover image that a cards view shows. An attachment that `publish.exclude` excludes is not published (PUB-4).
+
+#### 12.8.3 Evaluation
+
+- **BASE-17** semiotics must support the filter syntax, the operators, the formula syntax, the property types, and the functions of the Obsidian Help pages "Bases syntax" and "Functions". The function list of 2026-12-23 is in Appendix B.
+- **BASE-18** `this` is the note that contains the base block, or the note that contains the base embed. In a note embed (EMB-4), `this` is the embedded note that contains the base, not the note that contains the note embed. On a base page, `this` is the base file. The properties of a base file are its file properties only.
+- **BASE-19** `now()` and `today()` give the build time (`.Site.Build.Time`) in `site.timezone`. All bases of one build use the same value. (Reason: the site is static. A theme can show the build time near a base.)
+- **BASE-20** `random()` must give a value that depends only on the commit SHA, the path of the base source, and the row. (Reason: INC-1.)
+- **BASE-21** A regular expression uses the RE2 syntax. A pattern that RE2 does not support is a formula error. (Reason: RE2 runs in linear time.)
+- **BASE-22** `html()` obeys `markdown.raw_html`. With `false`, semiotics escapes the value.
+- **BASE-23** If semiotics cannot evaluate a formula for a row, the cell shows the text `Error` with `class="base-error"`. The cell must not show the formula, the error message, or a value of a different note. semiotics writes the warning `W-BASE` with the path of the base source, the line, the formula name, and the message. It writes one warning for each formula, not for each row.
+- **BASE-24** If a base has YAML that is not valid, or an unknown top-level key, or an expression with a syntax error, the base output is the text "This base cannot be shown." with `class="base-error"`. semiotics writes the warning `W-BASE` with the path and the line. With `SEMIOTICS_STRICT=true`, the build fails (BLD-7).
+- **BASE-25** The evaluation must stop at the limits in section 14.6. If a base goes above a limit, the base output is the text of BASE-24, and semiotics writes the warning `W-BASE`.
+
+#### 12.8.4 Views
+
+| Layout | Output |
+| --- | --- |
+| `table` | `<table>`. One row for each result. One column for each item of `order`. |
+| `cards` | A list of cards. Each card has the image of the view and the properties of `order`. |
+| `list` | `<ul>`, or `<ol>` if the view is a numbered list. |
+| `kanban` | One column for each group of `groupBy`, in `groupOrder` order. Each card has the properties of `order`. |
+| `map` | Not supported in v1.4. A later version adds it (decision D24, section 12.8.8). |
+| Other layouts | Not supported. Community plugins add them. |
+
+- **BASE-26** semiotics must render the layouts `table`, `cards`, `list`, and `kanban`. It must obey `filters`, `sort`, `groupBy`, `groupOrder`, `limit`, `order`, `summaries`, and the `displayName` values of `properties`.
+- **BASE-27** A view with an unsupported layout shows the text "This view cannot be shown on the web." semiotics writes the warning `W-UNSUPPORTED`. The other views of the base show as usual.
+- **BASE-28** The default sort is by `file.name`, in natural order (FOLD-3). semiotics must sort in the same order on each build (URL-3). Equal values keep the order of `file.path` in byte order.
+- **BASE-29** A view shows at most `limit` rows. If the view has no `limit`, it shows at most `bases.max_rows` rows. If a view has more results, it shows the text "N more results are not shown." (Reason: DEF-6. The page size must have a limit.)
+- **BASE-30** A cell shows its value with these rules:
+
+| Type | Output |
+| --- | --- |
+| Text | Escaped text. A text value that is only a wikilink (`[[Note]]`) is a link (LINK-3, LINK-6). |
+| Number | The number, as Obsidian shows it. |
+| Boolean | A check box that a visitor cannot change. |
+| Date | `YYYY-MM-DD`, or `YYYY-MM-DD HH:mm` if the value has a time, in `site.timezone`. `<time datetime>` with the RFC 3339 value. |
+| Duration | The text of the duration, as Obsidian shows it. |
+| List | The items, separated by `, `. |
+| Link, file | A link (LINK-3). A link to a file that is not published gives the output of LINK-6. |
+| Image (`image()`, or an image attachment in the card image) | `<img loading="lazy" decoding="async" alt="">` (EMB-2, EMB-3). |
+| Empty | An empty cell. |
+
+- **BASE-31** The first column of `file.name` and of `file.basename` is a link to the note.
+- **BASE-32** Groups are `<tbody>` elements for a table, and sections for the other layouts. Each group has a heading with the group value and the number of rows. Rows without a value are in the group "None", at the end.
+- **BASE-33** Summaries are in `<tfoot>` for a table. The other layouts do not show summaries, as in Obsidian. A summary uses only the rows of the view after `filters` and before `limit`.
+- **BASE-34** A base output with more than one view shows all views. Each view has a heading with its name. The built-in theme shows the views as tabs when JavaScript is on (DEF-4). A base embed with `#View` shows only that view. If the view does not exist, the embed shows the first view and semiotics writes the warning `W-LINK-FRAGMENT`.
+- **BASE-35** A view with no results shows the text "No results."
+
+#### 12.8.5 HTML output
+
+semiotics writes the base output into the note content, as it does for an embed (EMB-4). The output has fixed class names, so that a theme can style it.
+
+```html
+<div class="base" data-base-src="/reading/books/">
+  <section class="base-view" data-base-layout="table" id="base-1-shelf">
+    <h3 class="base-view-title">Shelf</h3>
+    <table class="base-table">
+      <thead><tr><th scope="col">Name</th><th scope="col">Author</th></tr></thead>
+      <tbody>
+        <tr><td><a href="/reading/dune/" class="internal-link">Dune</a></td><td>Frank Herbert</td></tr>
+      </tbody>
+      <tfoot><tr><td>Count 1</td><td></td></tr></tfoot>
+    </table>
+  </section>
+</div>
+```
+
+- **BASE-36** `data-base-src` is the URL of the base page for a base embed with a base page. Else the element has no `data-base-src`. A base block has no `data-base-src`.
+- **BASE-37** The `id` of a view is `base-<n>-<view slug>`. `<n>` is the number of the base in the page, from 1. The view heading is not in the table of contents (EMB-6).
+- **BASE-38** Base embeds obey EMB-7. A base output does not contain a different base. (A cell can show a link to a base file, but not an embed.)
+- **BASE-39** The search index does not contain the base output (SRCH-1). The plain text for `description` (FEED-4) does not contain the base output.
+
+#### 12.8.6 Base pages
+
+- **BASE-40** A base page has the URL of the base file with the slug rules (URL-1). The slug step 1 also removes `.base`. Example: `Reading/Books.base` gets `/reading/books/`. A URL conflict with a note obeys URL-5.
+- **BASE-41** semiotics renders the theme template `base-page` for a base page. `.Page.Kind` is `base`. `.Page.Title` is the file name without `.base`. `.Page.Content` is the base output with all views. If the theme has no `base-page` template, semiotics uses the built-in template.
+- **BASE-42** A base page is in the sitemap and in the folder page of its folder. It is not in the feed, the graph, or the search index.
+
+#### 12.8.7 Privacy risks
+
+This table connects each known privacy risk of bases to the requirements that prevent it.
+
+| ID | Risk | Requirements |
+| --- | --- | --- |
+| BP-1 | A link or an embed in a published note publishes the raw base file. | BASE-1, BASE-2, BASE-3 |
+| BP-2 | `publish.attachments: all` publishes base files that no note uses. | BASE-1 |
+| BP-3 | The filters show the names of private folders, tags, notes, and properties. | BASE-2 |
+| BP-4 | A base block shows its YAML source as code, also with `unsupported_blocks: hide`. | BASE-2, BASE-5 |
+| BP-5 | A base has no warning, so the owner does not see that its source is public. | BASE-5, BASE-23, BASE-24, BASE-27 |
+| BP-6 | The query reads notes that are not published. | BASE-6, BASE-7 |
+| BP-7 | A count, a group name, a summary, or "No results" tells that a private note exists. | BASE-6, BASE-33 |
+| BP-8 | `file()`, `link()`, `file.backlinks`, `file.hasLink()`, or `this` reads a note that is not published. | BASE-9, BASE-10, BASE-11, BASE-18 |
+| BP-9 | An incremental build keeps base output with data of a note that is now private. | INC-11, INC-12 |
+| BP-10 | `file.properties` or a column shows frontmatter that the owner keeps only for Obsidian. | BASE-12, BASE-13 |
+| BP-11 | A client-side query data set sends all properties of all notes to each visitor. | BASE-14 |
+| BP-12 | An error message shows the formula or a value of a different note. | BASE-23, BASE-24 |
+| BP-13 | A map view shows locations, and its map tiles send the IP address of each visitor to a third party. | BASE-27, BASE-43, decision D24 |
+| BP-14 | File system times show the clone time, not the note dates. | BASE-12 |
+
+BP-1 to BP-6 and BP-9 come from a review of `main` at commit `26b1581` on 2026-12-23. That review found that the current code publishes the raw file (BP-1, BP-2) and shows a base block as code (BP-4), with no warning (BP-5).
+
+Images from other hosts are not a new risk. A cell or a card can show an image from a URL, the same as a Markdown image (EMB-9). The browser of the visitor then sends a request to that host.
+
+
+#### 12.8.8 Later layouts
+
+The `map` layout is for a later version (decision D24). The work of v1.4 must not make it more difficult to add.
+
+- **BASE-43** The v1.4 design must obey these rules, so that a later version can add the `map` layout and other layouts without a change that is not compatible (section 18.3):
+  - semiotics selects the code for a layout from the `type` of the view, through one interface for all layouts. An unsupported layout uses the same interface, and gives the output of BASE-27.
+  - The parser must accept the keys of each view, also of an unsupported layout, without an error. Unknown view keys are not a `W-BASE` problem. semiotics keeps them in the parsed view for the layout code.
+  - The query data (section 12.8.2) must keep the property types of Obsidian, also for numbers, lists, and links that a layout does not show in v1.4. A map needs coordinates from properties, for example a list of two numbers.
+  - The HTML output of an unsupported view (BASE-27) must be a `<section class="base-view">` with `data-base-layout`, as for the other layouts (BASE-37). Then a theme can style it now, and a later layout can replace it with no change to the view `id`.
+  - semiotics must not reserve the `bases` key names `map`, `tiles`, or `layouts` for a different use. A later version can use them for the map settings, for example a tile host that the owner configures.
+  - The query data and the base output must not contain coordinates for a view that semiotics does not render (BASE-14). A later map layout must have its own privacy requirements for locations and for the tile host (BP-13) before it is added.
+
 ---
 
 ## 13. Themes
@@ -893,6 +1083,7 @@ my-theme/
 │   ├── tags.html           All tags.
 │   ├── 404.html            Page not found.
 │   ├── graph.html          Global graph page. Optional: the built-in template is the fallback.
+│   ├── base-page.html      Base page. Optional: the built-in template is the fallback. Added in v1.4.
 │   └── partials/           Shared parts, for example nav.html.
 └── static/                 Files that semiotics copies to /_theme/.
     ├── css/
@@ -947,7 +1138,7 @@ The root value of each template has two fields: `.Site` and `.Page`.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `Kind` | string | `home`, `note`, `folder`, `tag`, `tags`, `graph`, or `404`. |
+| `Kind` | string | `home`, `note`, `folder`, `tag`, `tags`, `graph`, `base`, or `404`. `base` is added in v1.4. |
 | `Title` | string | Page title. |
 | `URL` | string | Path, for example `/projects/my-note/`. |
 | `Permalink` | string | Absolute URL. |
@@ -966,6 +1157,7 @@ The root value of each template has two fields: `.Site` and `.Page`.
 | `Image` | string | Absolute URL of the Open Graph image, or empty. |
 | `NoIndex` | bool | Refer to SEO-3. |
 | `HasMath`, `HasMermaid` | bool | Refer to MERM-2. |
+| `HasBases` | bool | `true` if the content contains a base output. The theme loads the view tab script only for these pages. Added in v1.4. |
 | `WordCount`, `ReadingMinutes` | int | Refer to PAGE-4. |
 | `Params` | map | All frontmatter values. |
 
@@ -1047,7 +1239,7 @@ The poll timer thus also finds changes in a theme on a mounted volume.
 5. Make the link index: paths, names, aliases, heading IDs, and block IDs.
 6. Read the dates from the Git history (section 9.5).
 7. Find the attachments that the published notes use. Get the Git LFS objects of the published files (section 7.5). (Reason: the render reads image sizes from the files, EMB-3.)
-8. Render the body of each published note to HTML. Resolve all links and embeds. For an incremental build, use the render cache (section 14.7).
+8. Render the body of each published note to HTML. Resolve all links and embeds. Evaluate the bases (section 12.8). For an incremental build, use the render cache (section 14.7). The bases need the links and the backlinks of all notes (BASE-10, BASE-11). Thus semiotics finds the links of all published notes before it evaluates a base.
 9. Calculate backlinks, tags, and the folder tree.
 10. Load the theme. Render all pages.
 11. Copy the published attachments and the theme static files. If an attachment has the same content as in the live build, make a hard link to the file of the live build.
@@ -1097,7 +1289,8 @@ An error stops the build. The live build does not change. A warning does not sto
 | `W-PROPERTY` | Warning | A property has an incorrect type. |
 | `W-SLUG-COLLISION` | Warning | Two files have the same URL. |
 | `W-EMBED-LIMIT` | Warning | An embed is too deep, or is in a cycle. |
-| `W-UNSUPPORTED` | Warning | Unsupported block or embed. |
+| `W-UNSUPPORTED` | Warning | Unsupported block, embed, or base view. |
+| `W-BASE` | Warning | A base is not valid, goes above a limit, or has a formula error (BASE-23 to BASE-25). |
 | `W-LFS` | Warning | A file is a Git LFS pointer, and semiotics cannot publish its object (SYNC-9, LFS-7, LFS-10, LFS-11). |
 | `W-SUBMODULE` | Warning | The repository has a submodule. |
 | `W-FILE-SIZE` | Warning | A file is larger than the limit. |
@@ -1117,6 +1310,11 @@ An error stops the build. The live build does not change. A warning does not sto
 | Size of one frontmatter block | 64 KiB |
 | Embed depth | 5 |
 | YAML alias expansion | Limited, to stop "billion laughs" input |
+| Size of one base file or base block | 256 KiB |
+| Base outputs in one page | 20 |
+| Length of one base expression | 4 KiB |
+| Evaluation steps for one base | 10,000,000 |
+| Rows in one view | `limit`, or `bases.max_rows` (BASE-29) |
 
 A file that is larger than its limit is not published. semiotics writes the warning `W-FILE-SIZE`.
 
@@ -1124,13 +1322,13 @@ A file that is larger than its limit is not published. semiotics writes the warn
 
 An incremental build uses the results of the previous build for the parts that did not change. It is faster, and it makes the same output as a full build.
 
-- **INC-1** The `site/` folder of an incremental build must be equal, byte for byte, to the `site/` folder of a full build of the same commit, theme, and configuration. (Reason: an incremental build must never show old content.) The only exception is a value that comes from the build time, for example the `updated` value of a feed without dates.
+- **INC-1** The `site/` folder of an incremental build must be equal, byte for byte, to the `site/` folder of a full build of the same commit, theme, and configuration. (Reason: an incremental build must never show old content.) The only exceptions are values that come from the build time, for example the `updated` value of a feed without dates, and the values of `now()` and `today()` in a base (BASE-19).
 - **INC-2** semiotics keeps a render cache in `/data/cache/render/`. An entry holds the HTML of one note body, and a record of each lookup that the render did. A lookup is a link resolution, an embed, a heading ID, a block ID, an image size, or a tag URL.
 - **INC-3** semiotics can use a cache entry for a note only if these items did not change:
   - The content of the note.
   - The result of each lookup in the record, with the new link index.
   - The content of each note and attachment that the note embeds, at all depths.
-  - The cache key: the semiotics version, the `markdown` and `urls` keys of `semiotics.yml`, `features.math`, `features.mermaid`, and the environment variables that change the output.
+  - The cache key: the semiotics version, the `markdown`, `urls`, and `bases` keys of `semiotics.yml`, `features.math`, `features.mermaid`, `features.bases`, and the environment variables that change the output.
   If one item changed, semiotics renders the note again.
 - **INC-4** semiotics renders all page templates for each build. (Reason: a change to one note can change the navigation, the backlinks, and the tag lists of many pages.)
 - **INC-5** If an output file has the same content as the file in the live build, semiotics makes a hard link to the file of the live build. It also makes hard links to the compressed copies, and does not compress the file again.
@@ -1139,6 +1337,8 @@ An incremental build uses the results of the previous build for the parts that d
 - **INC-8** After each successful build, semiotics deletes the cache entries that the build did not use.
 - **INC-9** `preview` keeps the render cache in memory, with the same rules. `build` and `check` always make a full build.
 - **INC-10** The status endpoint and the log line at the end of a build give the build type (`full` or `incremental`), and the number of notes that semiotics rendered and that it took from the cache.
+- **INC-11** If a note contains a base output, directly or through an embed at any depth, its cache entry also depends on the query data hash. The query data hash is a hash of the content of each base source of the note, and of the query data (section 12.8.2) of all published notes: the list of published notes, and for each note the path, the URL, the title, the frontmatter, the tags, the links, the embeds, the backlinks, the dates, and the size. If the hash changed, semiotics renders the note again. (Reason: a change to one note can change each base. A note that is no longer published must leave all bases at once, BP-9.)
+- **INC-12** semiotics renders a note again on each build if a base in it uses `now()` or `today()`.
 
 ---
 
@@ -1357,9 +1557,10 @@ Give push access to the repository only to people that you trust with the site.
 - **SEC-5** The webhook obeys HOOK-1 to HOOK-7.
 - **SEC-6** Secrets obey CFG-2 and LOG-4.
 - **SEC-7** The YAML parser must limit alias expansion and document size (section 14.6).
-- **SEC-8** Private content obeys PUB-5, PUB-6, LINK-6, EMB-8, TAG-4, and BLD-2.
+- **SEC-8** Private content obeys PUB-5, PUB-6, LINK-6, EMB-8, TAG-4, BLD-2, and the base requirements BASE-1 to BASE-3, BASE-6 to BASE-14, BASE-23, and INC-11. Section 12.8.7 lists the privacy risks of bases.
 - **SEC-9** The process obeys OPS-2 and OPS-3.
 - **SEC-10** Release images should have a Sigstore signature and an SBOM. The release workflow signs the digest of each image index with a keyless Sigstore signature (the identity is the release workflow of the repository). Each image index has an SPDX SBOM and a SLSA provenance attestation for each platform. Section 19.10 shows how to verify them.
+- **SEC-11** A base expression is data, not code. The base evaluator must not read files, run commands, or use the network. It reads only the query data (section 12.8.2). It obeys the limits of section 14.6.
 
 ---
 
@@ -1380,6 +1581,7 @@ The reference host has 2 vCPU, 2 GB RAM, and an SSD.
 | Time from start to ready, with a valid `/data/builds/current` | 2 s or less |
 | Incremental build of 10,000 notes after a change to one note | 10 s or less |
 | `preview` build of 1,000 notes after a change to one note | 1 s or less |
+| Time that bases add to a full build of 10,000 notes with 20 bases of 3 views each | 5 s or less |
 | Compressed image size | 60 MB or less |
 
 ### 18.2 Compatibility
@@ -1698,6 +1900,57 @@ volumes:
 
 4. Deploy the stack. If the key is not valid, the container stops, and the log names `SEMIOTICS_SSH_KEY` (KEY-3, KEY-4).
 
+### 19.13 A reading list base
+
+`Reading/Books.base`:
+
+```yaml
+filters:
+  and:
+    - file.inFolder("Reading")
+    - file.hasTag("book")
+formulas:
+  year: 'if(finished, date(finished).year, "")'
+properties:
+  note.author:
+    displayName: Author
+  formula.year:
+    displayName: Year read
+views:
+  - type: table
+    name: Shelf
+    order: [file.name, author, formula.year, rating]
+    sort:
+      - property: finished
+        direction: DESC
+    summaries:
+      rating: Average
+  - type: cards
+    name: Covers
+    image: note.cover
+    order: [file.name, author]
+```
+
+`Reading/index.md` embeds the first view:
+
+```markdown
+![[Books.base#Shelf]]
+```
+
+`semiotics.yml`:
+
+```yaml
+bases:
+  private_properties: [lent_to, price_paid]
+```
+
+Result:
+
+- `/reading/` shows the view "Shelf" as a table. It has one row for each published note in `Reading/` with the tag `book`. A note in `Reading/` with `publish: false` is not in the table, and it has no effect on the "Average" summary (BASE-6).
+- `/reading/books/` is the base page. It shows the views "Shelf" and "Covers" (BASE-34, BASE-41).
+- No file in the build output contains `file.inFolder("Reading")` or the other text of `Books.base` (BASE-2).
+- The values of `lent_to` and `price_paid` are not in any view, also if a view lists them in `order` (BASE-13).
+
 ---
 
 ## 20. Acceptance tests
@@ -1735,6 +1988,13 @@ volumes:
 | AT-29 | INC-1 to INC-8 | Apply a script of 50 commits to a test vault: edit, add, delete, and rename notes, change headings, block IDs, aliases, tags, embeds, and images, change `semiotics.yml`, and force-push. After each commit, make an incremental build and a full build. | Each pair of `site/` folders is equal, byte for byte. |
 | AT-30 | Section 18.1 | Change one note in a vault of 10,000 notes. | The incremental build meets the target of section 18.1. |
 | AT-31 | KEY-1 to KEY-4 | Start the container with no key file and with the deploy key in `SEMIOTICS_SSH_KEY`, one time for each form of KEY-2. Then start it with a key that is not valid, and with an RSA key of 2048 bits. | Each form clones the repository. The two incorrect keys stop the container with exit code 2. The log names `SEMIOTICS_SSH_KEY` and does not contain a line of the key. |
+| AT-32 | BASE-1 to BASE-14, BASE-23, BASE-24, SEC-8 | Build the privacy test repository with `features.bases: true` and with `false`, and with `publish.attachments: referenced` and `all`. Then delete all content that is not published, and build again. | `grep -r PRIVATE-7F3A site/` finds nothing. No `.base` file is in `site/`. For each pair of builds before and after the deletion, the HTML of the pages with bases is equal, byte for byte. |
+| AT-33 | BASE-17 to BASE-22, BASE-26 to BASE-39, BASE-43 | Build the base test vault: one base for each layout, with `groupBy`, `groupOrder`, `sort`, `limit`, `summaries`, `displayName`, formulas that use each function of Appendix B, a `this` reference, and a view with the `map` layout. | The HTML is equal to the reference files. The `map` view gives `W-UNSUPPORTED` and a `<section class="base-view" data-base-layout="map">`. Its view keys give no `W-BASE`. The reference files agree with the reading view of the same vault in Obsidian, for the rows, the order, the groups, and the cell values. |
+| AT-34 | BASE-5, HTML-2, HTML-4 | Build a vault with a base block, a base embed, and a link to a base file, with `features.bases: false`, and with `unsupported_blocks: hide` and `code`. | No YAML of a base is in `site/`. The embed gives an unresolved span and `W-UNSUPPORTED`. |
+| AT-35 | INC-11, INC-12 | Apply a script of 30 commits to the base test vault: change a property of a note that a base shows, add a note that a filter selects, set `publish: false` on a row note, rename a row note, change a base file, and change `bases.private_properties`. After each commit, make an incremental build and a full build. | Each pair of `site/` folders is equal, byte for byte (INC-1). After the commit with `publish: false`, no page contains the data of that note. |
+| AT-36 | BASE-23 to BASE-25, SEC-11 | Build bases with YAML that is not valid, an unknown function, a regular expression with a back-reference, a formula with a type error, and a formula that goes above the evaluation step limit. | Each base shows the error text of BASE-23 or BASE-24. The page does not contain the expression or the error message. The log has one `W-BASE` for each problem. The build ends in the time limit of section 18.1. |
+| AT-37 | BASE-34, DEF-3, DEF-4 | Open a page with a base of three views in each browser of section 18.2. Use the keyboard only. Then turn JavaScript off. | The view tabs work with the keyboard. With JavaScript off, all views show. axe-core finds no WCAG 2.2 AA violations. |
+| AT-38 | Section 18.1 | Build a vault of 10,000 notes with 20 bases of 3 views each. | The bases add 5 s or less to the full build. |
 
 The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of these locations:
 
@@ -1745,6 +2005,12 @@ The privacy test repository for AT-05 has the text `PRIVATE-7F3A` in each of the
 - A note with frontmatter that is not valid YAML.
 - A note that is not published, and that a published note embeds.
 - A tag that only a note that is not published uses.
+- The filter of a base file that a published note embeds, and of a base file that no note uses (AT-32).
+- The filter of a base block in a published note (AT-32).
+- A property of a note with `publish: false` in a folder that a published base selects (AT-32).
+- A property in `bases.private_properties` of a published note that a base shows (AT-32).
+- The name of a note that is not published, and that links to a note that a base shows with `file.backlinks` (AT-32).
+- A property of a note that is not published, that a formula reads with `file()` (AT-32).
 
 ---
 
@@ -1801,12 +2067,28 @@ Suggested order of work: Git LFS, then incremental builds, then graph view. Each
 
 M5 adds one variable to the public interface. It does not remove or change an item. Thus M5 is a minor version.
 
+### M6: v1.4
+
+- Bases (BASE-1 to BASE-43, HTML-4, INC-11, INC-12, SEC-11, decisions D21 to D26).
+- AT-32 to AT-38 pass.
+
+All M6 changes add to the public interface (section 18.3): the `features.bases` key, the `bases` keys, the page kind `base`, the template `base-page`, and `.Page.HasBases`. Thus M6 is a minor version.
+
+Suggested order of work. Each item can be a separate pull request.
+
+1. Privacy first: BASE-1 to BASE-3 and BASE-5, with `features.bases: false` as the only behavior. This alone stops BP-1 to BP-5.
+2. The query data and the expression language (sections 12.8.2 and 12.8.3), with the tests of Appendix B.
+3. The layouts and the HTML output (sections 12.8.4 and 12.8.5).
+4. Base pages, incremental builds (INC-11, INC-12), and the built-in theme styles.
+
 ### Candidates for a later milestone
 
 These items need a specification before work starts.
 
 - Git submodules (decision D6).
 - Tags and attachments as nodes in the graph view (decision D12).
+- Attachments as rows of a base (decision D23), and the `map` layout (decision D24).
+- Sort and filter controls for a base in the browser, from the shown cells only (BASE-14).
 
 ---
 
@@ -1834,6 +2116,12 @@ These items need a specification before work starts.
 | D18 | Name of the key variable | `SEMIOTICS_SSH_KEY`. `SEMIOTICS_SSH_KEY_FILE` is then its `_FILE` form, as for the other secrets. | `SEMIOTICS_REPO_KEY` |
 | D19 | Forms of the key value | PEM, PEM with `\n`, PEM with spaces, and base64 (KEY-2) | PEM and base64 only |
 | D20 | `SEMIOTICS_SSH_KEY` with an HTTPS repository URL | Configuration error at start-up (KEY-3) | Warning, and semiotics ignores the key |
+| D21 | Default of `features.bases` | Confirmed 2026-12-23. `true`. The base output contains only published data (BASE-6). | `false`. The owner turns it on. |
+| D22 | Default of `bases.pages` | Confirmed 2026-12-23. `referenced`. A link to a base file works, as in Obsidian. | `none`. Bases show only where a note embeds them. |
+| D23 | Rows of a base | Confirmed 2026-12-23. Published notes only, in v1.4. | Also published attachments, as in Obsidian. With `publish.attachments: referenced`, the set of attachments depends on the base output, so the order of the build steps becomes more difficult. |
+| D24 | `map` layout | Confirmed 2026-12-23: not in v1.4. Add it in a later version. The v1.4 work must not prevent it (BASE-43). A map shows locations, and map tiles come from a different host (BP-13, DEF-5). | Support it in v1.4 with tiles from a host that the owner configures. |
+| D25 | Frontmatter that a base must not show | Confirmed 2026-12-23. `bases.private_properties`, empty by default. | No key. The owner controls the views. A base can then show each property of each published note. |
+| D26 | Links in base cells as backlinks | Confirmed 2026-12-23. No (BASE-15), as in Obsidian. | Yes. Each note in a base gets the note that contains the base as a backlink. |
 
 ---
 
@@ -1855,3 +2143,30 @@ These notes are suggestions for a Go implementation (decision D1). They are not 
 - **Memory:** a build of 10,000 notes keeps about 400 MB of live data. Without a limit, the Go garbage collector lets the process grow to more than 1 GiB. The image sets `GOMEMLIMIT=768MiB`.
 - **`file://` URLs:** go-git starts the `git` binary for `file://` URLs. The image has no `git` binary, so semiotics serves `file://` URLs with the go-git server in the process.
 - **Search in the built-in theme:** a small client library, for example MiniSearch, as a local file.
+- **Bases expression language:** there is no Go library for it. Write a small Pratt parser and a tree-walk evaluator. Count each evaluation step against the limit (section 14.6). Use the Go `regexp` package (RE2, BASE-21). Parse each expression one time for each build, not one time for each row.
+- **Bases query data:** make one table of the query data of all published notes after the link index and before the render. Evaluate the filters of a base with this table. Do not give the evaluator access to the vault or to the notes that are not published (BASE-7). Then a mistake in a function cannot read private data.
+- **Bases reference tests:** make the reference files for AT-33 in Obsidian. Save each base in Obsidian, so that the view options (for example the image property of a cards view) have the key names that Obsidian writes.
+- **Bases in `preview`:** the query data hash (INC-11) changes for most edits. Keep the evaluated views in memory, and evaluate a base again only if its rows or its source changed.
+
+## Appendix B. Base functions
+
+This list comes from the Obsidian Help page "Functions" on 2026-12-23. BASE-17 requires all of them. Each function that reads a different file obeys BASE-9.
+
+| Type | Functions |
+| --- | --- |
+| Global | `date()`, `duration()`, `escapeHTML()`, `file()`, `html()` (BASE-22), `icon()`, `if()`, `image()`, `link()`, `list()`, `max()`, `min()`, `now()` (BASE-19), `number()`, `random()` (BASE-20), `today()` (BASE-19) |
+| Any | `isTruthy()`, `isType()`, `toString()` |
+| Date | `date()`, `format()`, `time()`, `relative()`, `isEmpty()` |
+| String | `contains()`, `containsAll()`, `containsAny()`, `endsWith()`, `isEmpty()`, `lower()`, `replace()`, `repeat()`, `reverse()`, `slice()`, `split()`, `startsWith()`, `title()`, `trim()` |
+| Number | `abs()`, `ceil()`, `floor()`, `isEmpty()`, `round()`, `toFixed()` |
+| List | `contains()`, `containsAll()`, `containsAny()`, `filter()`, `flat()`, `isEmpty()`, `join()`, `map()`, `reduce()`, `reverse()`, `slice()`, `sort()`, `unique()` |
+| Link | `asFile()`, `linksTo()` |
+| File | `asLink()`, `hasLink()`, `hasProperty()`, `hasTag()`, `inFolder()` |
+| Object | `isEmpty()`, `keys()`, `values()` |
+| Regular expression | `matches()` (BASE-21) |
+
+Notes:
+
+- `icon()` gives a Lucide icon name. The built-in theme shows the name as text, because it does not include the Lucide icons. A theme can show the icon.
+- `date.relative()` (for example "3 days ago") uses the build time (BASE-19). The text can be old until the next build.
+- If Obsidian adds a function, semiotics adds it in a minor version. Until then, the function is a formula error (BASE-23).
