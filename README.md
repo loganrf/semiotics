@@ -122,7 +122,7 @@ semiotics keeps the certificate in `/data/acme`, so keep the volume. HTTP reques
 Each release image has a Sigstore signature, an SBOM, and a provenance attestation. To verify the signature, use cosign:
 
 ```sh
-cosign verify ghcr.io/loganrf/semiotics:1.1.0 \
+cosign verify ghcr.io/loganrf/semiotics:1.4.0 \
   --certificate-identity-regexp '^https://github\.com/loganrf/semiotics/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -130,7 +130,7 @@ cosign verify ghcr.io/loganrf/semiotics:1.1.0 \
 To show the SBOM:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.4.0 --format '{{ json .SBOM }}'
 ```
 
 ## Development
