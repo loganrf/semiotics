@@ -1,0 +1,14 @@
+{{ define "main" -}}
+{{ template "partials/breadcrumbs.html" . }}
+<article class="article base-page">
+<header class="article-header">
+<h1 class="article-title">{{ .Page.Title }}</h1>
+<p class="page-meta">Results as of <time datetime="{{ iso8601 .Site.Build.Time }}">{{ date "2 January 2006" .Site.Build.Time }}</time>.</p>
+</header>
+<div class="article-body">
+<div class="content">
+{{ .Page.Content }}
+</div>
+</div>
+</article>
+{{- end }}

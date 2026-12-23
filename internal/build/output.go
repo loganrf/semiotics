@@ -235,6 +235,11 @@ func (b *builder) writeOutput(res *Result, site *model.Site, themeDir string) {
 		}
 		jobs = append(jobs, job{tmpl, f.page, pageFile(f.page.URL)})
 	}
+	for _, st := range b.baseOrder {
+		if st.page != nil {
+			jobs = append(jobs, job{"base-page", st.page, pageFile(st.page.URL)})
+		}
+	}
 	tagsPage := &model.Page{Kind: "tags", Title: "Tags", URL: b.tagsPrefix(), Permalink: b.abs(b.tagsPrefix()),
 		Params: map[string]any{}, NoIndex: !b.cfg.Indexing,
 		Breadcrumbs: []model.Link{{Title: site.Home.Title, URL: "/"}, {Title: "Tags", URL: b.tagsPrefix()}}}
@@ -596,6 +601,11 @@ func (b *builder) sitemap(site *model.Site) []byte {
 	}
 	for _, f := range b.folders {
 		pages = append(pages, f.page)
+	}
+	for _, st := range b.baseOrder {
+		if st.page != nil {
+			pages = append(pages, st.page) // BASE-42
+		}
 	}
 	sort.Slice(pages, func(i, j int) bool { return pages[i].URL < pages[j].URL })
 	for _, p := range pages {

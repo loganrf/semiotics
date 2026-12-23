@@ -49,7 +49,7 @@ type BuildInfo struct {
 
 // Page is one page of the site.
 type Page struct {
-	Kind           string // home, note, folder, tag, tags, graph, 404
+	Kind           string // home, note, folder, tag, tags, graph, base, 404
 	Title          string
 	URL            string // path, for example /projects/my-note/
 	Permalink      string // absolute URL
@@ -72,6 +72,7 @@ type Page struct {
 	NoIndex        bool
 	HasMath        bool
 	HasMermaid     bool
+	HasBases       bool // the content has a base output (section 12.8). Added in v1.4.
 	WordCount      int
 	ReadingMinutes int
 	Params         map[string]any

@@ -17,6 +17,7 @@ type entry struct {
 	rel       string // relative to the content root
 	key       string // repository path
 	note      bool
+	base      bool // a base file (section 12.8)
 	published bool
 	url       string
 	title     string

@@ -26,7 +26,10 @@ func (h *fakeHost) Warn(from string, line int, code, msg string) {
 	h.warnings = append(h.warnings, fmt.Sprintf("%s %s:%d %s", code, from, line, msg))
 }
 func (h *fakeHost) Debug(from string, line int, msg string) {}
-func (h *fakeHost) TagURL(name string) string               { return "/tags/" + strings.ToLower(name) + "/" }
+func (h *fakeHost) Base(req BaseRequest) []byte {
+	return []byte(`<div class="base" data-seq="` + itoa(req.Seq) + `" data-view="` + req.View + `"></div>` + "\n")
+}
+func (h *fakeHost) TagURL(name string) string { return "/tags/" + strings.ToLower(name) + "/" }
 func (h *fakeHost) ImageSize(key string) (int, int, bool) {
 	if key == "a.png" {
 		return 400, 200, true
@@ -166,5 +169,39 @@ func TestDuplicateHeadingIDs(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "a,a-1,a-2" {
 		t.Errorf("ids = %v", ids)
+	}
+}
+
+// TestBases checks HTML-4 and BASE-5: a base block never shows as code.
+func TestBases(t *testing.T) {
+	src := "# T\n\n```base\nfilters: 'file.inFolder(\"Secret\")'\n```\n\n![[Books.base#Shelf]]\n\n![[Books.base]]\n"
+	for _, unsupported := range []string{"hide", "code"} {
+		e := New(Options{UnsupportedBlocks: unsupported, Bases: true})
+		h := newHost(e)
+		h.res["Books.base"] = Resolution{OK: true, IsBase: true, Key: "Books.base", URL: "/books/"}
+		d := e.Parse([]byte(src), "T", 0)
+		out := string(e.Render(d, h, RenderOptions{From: "T.md"}))
+		want := `<div class="base" data-seq="1" data-view=""></div>` + "\n" +
+			`<div class="base" data-seq="2" data-view="Shelf"></div>` + "\n" +
+			`<div class="base" data-seq="3" data-view=""></div>`
+		if !strings.Contains(out, want) || strings.Contains(out, "inFolder") || strings.Contains(out, "<p><div") {
+			t.Errorf("bases on, %s:\n%s", unsupported, out)
+		}
+		if d.BaseBlocks != 1 || strings.Contains(d.Text, "inFolder") {
+			t.Errorf("BaseBlocks %d, text %q", d.BaseBlocks, d.Text)
+		}
+
+		e = New(Options{UnsupportedBlocks: unsupported, Bases: false})
+		h = newHost(e)
+		h.res["Books.base"] = Resolution{IsBase: true, Unsupported: true, Key: "Books.base"}
+		d = e.Parse([]byte(src), "T", 0)
+		out = string(e.Render(d, h, RenderOptions{From: "T.md"}))
+		if strings.Contains(out, "inFolder") || strings.Contains(out, `class="base"`) ||
+			!strings.Contains(out, `<span class="internal-link is-unresolved">Books.base</span>`) {
+			t.Errorf("bases off, %s:\n%s", unsupported, out)
+		}
+		if len(h.warnings) != 2 || !strings.HasPrefix(h.warnings[0], "W-UNSUPPORTED") {
+			t.Errorf("bases off, %s: %v", unsupported, h.warnings)
+		}
 	}
 }

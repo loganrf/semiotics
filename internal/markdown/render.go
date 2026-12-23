@@ -34,8 +34,21 @@ type Resolution struct {
 	Title   string
 	// Ambiguous is a message if more than one file agrees (W-LINK-AMBIGUOUS).
 	Ambiguous string
-	// Unsupported is true for a Canvas or Excalidraw target (HTML-3).
+	// Unsupported is true for a Canvas or Excalidraw target (HTML-3), and
+	// for a base file with features.bases: false (BASE-5).
 	Unsupported bool
+	// IsBase is true for a base file (section 12.8).
+	IsBase bool
+}
+
+// BaseRequest asks the host for one base output (section 12.8).
+type BaseRequest struct {
+	From   string // repository path of the note that contains the base (BASE-18)
+	Key    string // repository path of the base file, or "" for a base block
+	Source []byte // the YAML of a base block
+	Line   int    // file line of the base block or the embed
+	View   string // the view of a base embed (#View), or ""
+	Seq    int    // the number of the base in the page, from 1 (BASE-37)
 }
 
 // Host gives the renderer access to the site.
@@ -46,6 +59,8 @@ type Host interface {
 	Debug(from string, line int, msg string)
 	TagURL(name string) string
 	ImageSize(key string) (w, h int, ok bool)
+	// Base returns the HTML of a base output (section 12.8).
+	Base(req BaseRequest) []byte
 }
 
 // RenderOptions control one render.
@@ -53,10 +68,16 @@ type RenderOptions struct {
 	From     string   // repository path of the note
 	Stack    []string // notes that embed this one, outermost first
 	Embedded bool
+	// BaseSeq counts the base outputs of the page (BASE-37). Render makes
+	// it if it is nil.
+	BaseSeq *int
 }
 
 // Render renders a whole note.
 func (e *Engine) Render(d *Doc, h Host, o RenderOptions) []byte {
+	if o.BaseSeq == nil {
+		o.BaseSeq = new(int)
+	}
 	var buf bytes.Buffer
 	r := e.newRenderer(d, h, o)
 	if err := r.Render(&buf, d.Source, d.Root); err != nil {
@@ -70,6 +91,9 @@ func (e *Engine) Render(d *Doc, h Host, o RenderOptions) []byte {
 func (e *Engine) RenderFragment(d *Doc, fragment string, h Host, o RenderOptions) ([]byte, bool) {
 	if fragment == "" {
 		return e.Render(d, h, o), true
+	}
+	if o.BaseSeq == nil {
+		o.BaseSeq = new(int)
 	}
 	id := FragmentID(fragment)
 	r := e.newRenderer(d, h, o)
@@ -202,6 +226,8 @@ func (r *nodeRenderer) resolve(kind LinkKind, target string, line int) Resolutio
 
 func (r *nodeRenderer) report(res Resolution, target string, line int) {
 	switch {
+	case res.Unsupported && res.IsBase:
+		r.h.Warn(r.o.From, line, "W-UNSUPPORTED", fmt.Sprintf("bases are off (features.bases: false): %q is not shown (BASE-5)", target))
 	case res.Unsupported:
 		r.h.Warn(r.o.From, line, "W-UNSUPPORTED", fmt.Sprintf("Canvas and Excalidraw files are not supported: %q", target))
 	case res.Missing:
@@ -267,6 +293,11 @@ func (r *nodeRenderer) renderWikiLink(w util.BufWriter, src []byte, node ast.Nod
 		r.renderNoteEmbed(w, n, res, line)
 		return ast.WalkSkipChildren, nil
 	}
+	if res.IsBase {
+		*r.o.BaseSeq++
+		_, _ = w.Write(r.h.Base(BaseRequest{From: r.o.From, Key: res.Key, Line: line, View: n.Fragment, Seq: *r.o.BaseSeq}))
+		return ast.WalkSkipChildren, nil
+	}
 	r.renderFileEmbed(w, n, res)
 	return ast.WalkSkipChildren, nil
 }
@@ -295,7 +326,7 @@ func (r *nodeRenderer) renderNoteEmbed(w util.BufWriter, n *WikiLink, res Resolu
 		return
 	}
 	stack := append(append([]string(nil), r.o.Stack...), r.o.From)
-	body, ok := r.e.RenderFragment(d, n.Fragment, r.h, RenderOptions{From: res.Key, Stack: stack, Embedded: true})
+	body, ok := r.e.RenderFragment(d, n.Fragment, r.h, RenderOptions{From: res.Key, Stack: stack, Embedded: true, BaseSeq: r.o.BaseSeq})
 	if !ok {
 		_, _ = w.WriteString(link)
 		return
@@ -654,6 +685,14 @@ func (r *nodeRenderer) renderFencedCode(w util.BufWriter, src []byte, node ast.N
 		return ast.WalkSkipChildren, nil
 	case unsupportedLangs[lang] && r.e.opts.UnsupportedBlocks != "code":
 		return ast.WalkSkipChildren, nil // HTML-2
+	case lang == "base":
+		// HTML-4, BASE-2: a base block never shows as code.
+		if !r.e.opts.Bases {
+			return ast.WalkSkipChildren, nil // BASE-5
+		}
+		*r.o.BaseSeq++
+		_, _ = w.Write(r.h.Base(BaseRequest{From: r.o.From, Source: code.Bytes(), Line: lineOfNode(r.d, n), Seq: *r.o.BaseSeq}))
+		return ast.WalkSkipChildren, nil
 	}
 	lexer := lexers.Get(lang)
 	if lexer == nil {

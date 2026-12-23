@@ -158,3 +158,20 @@ func TestLoadEnvM4(t *testing.T) {
 		t.Fatalf("%+v %v", e, errs)
 	}
 }
+
+func TestLoadSiteBases(t *testing.T) {
+	dir := t.TempDir()
+	s, errs, _ := LoadSite(dir, nil)
+	if len(errs) > 0 || !s.Features["bases"] || s.BasesPages != "referenced" || s.BasesMaxRows != 1000 {
+		t.Fatalf("defaults: %v %v %q %d", errs, s.Features["bases"], s.BasesPages, s.BasesMaxRows)
+	}
+	os.WriteFile(filepath.Join(dir, SiteFile), []byte("features:\n  bases: false\nbases:\n  pages: none\n  max_rows: 50\n  private_properties: [email, phone]\n"), 0o644)
+	s, errs, warns := LoadSite(dir, nil)
+	if len(errs) > 0 || len(warns) > 0 || s.Features["bases"] || s.BasesPages != "none" || s.BasesMaxRows != 50 || len(s.BasesPrivateProperties) != 2 {
+		t.Fatalf("values: %v %v %+v", errs, warns, s)
+	}
+	os.WriteFile(filepath.Join(dir, SiteFile), []byte("bases:\n  pages: all\n  max_rows: 0\n"), 0o644)
+	if _, errs, _ = LoadSite(dir, nil); len(errs) != 2 {
+		t.Fatalf("errors: %v", errs)
+	}
+}
