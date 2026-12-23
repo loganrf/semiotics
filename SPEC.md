@@ -7,7 +7,7 @@
 | Date | 2026-12-23 |
 | Scope | semiotics v1, with milestones M3 (v1.1), M4 (v1.2), and M6 (v1.4) |
 
-This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Version 0.5 adds the requirements of milestone M6: bases (section 12.8). Version 0.4 and milestone M5 are in a different change. Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4. Decisions D21 to D26 are for M6.
+This document specifies semiotics v1. Version 0.2 adds the requirements of milestone M3: TLS mode `acme`, the `preview` command, image sizes, and signed images (section 21). Version 0.3 adds the requirements of milestone M4: Git LFS (section 7.5), graph view (section 12.7), and incremental builds (section 14.7). Version 0.5 adds the requirements of milestone M6: bases (section 12.8). Version 0.4 and milestone M5 are in a different change. Section 22 lists the decisions to confirm before implementation starts. Decisions D11 to D17 are for M4. Decisions D21 to D26 are for M6. Logan confirmed D21 to D26 on 2026-12-23. D24 defers the `map` layout to a later version.
 
 ## Contents
 
@@ -928,7 +928,7 @@ The query data is the data that a base can read. It has one row for each publish
 - **BASE-21** A regular expression uses the RE2 syntax. A pattern that RE2 does not support is a formula error. (Reason: RE2 runs in linear time.)
 - **BASE-22** `html()` obeys `markdown.raw_html`. With `false`, semiotics escapes the value.
 - **BASE-23** If semiotics cannot evaluate a formula for a row, the cell shows the text `Error` with `class="base-error"`. The cell must not show the formula, the error message, or a value of a different note. semiotics writes the warning `W-BASE` with the path of the base source, the line, the formula name, and the message. It writes one warning for each formula, not for each row.
-- **BASE-24** If a base has YAML that is not valid, or an unknown key, or an expression with a syntax error, the base output is the text "This base cannot be shown." with `class="base-error"`. semiotics writes the warning `W-BASE` with the path and the line. With `SEMIOTICS_STRICT=true`, the build fails (BLD-7).
+- **BASE-24** If a base has YAML that is not valid, or an unknown top-level key, or an expression with a syntax error, the base output is the text "This base cannot be shown." with `class="base-error"`. semiotics writes the warning `W-BASE` with the path and the line. With `SEMIOTICS_STRICT=true`, the build fails (BLD-7).
 - **BASE-25** The evaluation must stop at the limits in section 14.6. If a base goes above a limit, the base output is the text of BASE-24, and semiotics writes the warning `W-BASE`.
 
 #### 12.8.4 Views
@@ -939,7 +939,7 @@ The query data is the data that a base can read. It has one row for each publish
 | `cards` | A list of cards. Each card has the image of the view and the properties of `order`. |
 | `list` | `<ul>`, or `<ol>` if the view is a numbered list. |
 | `kanban` | One column for each group of `groupBy`, in `groupOrder` order. Each card has the properties of `order`. |
-| `map` | Not supported (decision D24). |
+| `map` | Not supported in v1.4. A later version adds it (decision D24, section 12.8.8). |
 | Other layouts | Not supported. Community plugins add them. |
 
 - **BASE-26** semiotics must render the layouts `table`, `cards`, `list`, and `kanban`. It must obey `filters`, `sort`, `groupBy`, `groupOrder`, `limit`, `order`, `summaries`, and the `displayName` values of `properties`.
@@ -1014,12 +1014,25 @@ This table connects each known privacy risk of bases to the requirements that pr
 | BP-10 | `file.properties` or a column shows frontmatter that the owner keeps only for Obsidian. | BASE-12, BASE-13 |
 | BP-11 | A client-side query data set sends all properties of all notes to each visitor. | BASE-14 |
 | BP-12 | An error message shows the formula or a value of a different note. | BASE-23, BASE-24 |
-| BP-13 | A map view shows locations, and its map tiles send the IP address of each visitor to a third party. | BASE-27, decision D24 |
+| BP-13 | A map view shows locations, and its map tiles send the IP address of each visitor to a third party. | BASE-27, BASE-43, decision D24 |
 | BP-14 | File system times show the clone time, not the note dates. | BASE-12 |
 
 BP-1 to BP-6 and BP-9 come from a review of `main` at commit `26b1581` on 2026-12-23. That review found that the current code publishes the raw file (BP-1, BP-2) and shows a base block as code (BP-4), with no warning (BP-5).
 
 Images from other hosts are not a new risk. A cell or a card can show an image from a URL, the same as a Markdown image (EMB-9). The browser of the visitor then sends a request to that host.
+
+
+#### 12.8.8 Later layouts
+
+The `map` layout is for a later version (decision D24). The work of v1.4 must not make it more difficult to add.
+
+- **BASE-43** The v1.4 design must obey these rules, so that a later version can add the `map` layout and other layouts without a change that is not compatible (section 18.3):
+  - semiotics selects the code for a layout from the `type` of the view, through one interface for all layouts. An unsupported layout uses the same interface, and gives the output of BASE-27.
+  - The parser must accept the keys of each view, also of an unsupported layout, without an error. Unknown view keys are not a `W-BASE` problem. semiotics keeps them in the parsed view for the layout code.
+  - The query data (section 12.8.2) must keep the property types of Obsidian, also for numbers, lists, and links that a layout does not show in v1.4. A map needs coordinates from properties, for example a list of two numbers.
+  - The HTML output of an unsupported view (BASE-27) must be a `<section class="base-view">` with `data-base-layout`, as for the other layouts (BASE-37). Then a theme can style it now, and a later layout can replace it with no change to the view `id`.
+  - semiotics must not reserve the `bases` key names `map`, `tiles`, or `layouts` for a different use. A later version can use them for the map settings, for example a tile host that the owner configures.
+  - The query data and the base output must not contain coordinates for a view that semiotics does not render (BASE-14). A later map layout must have its own privacy requirements for locations and for the tile host (BP-13) before it is added.
 
 ---
 
@@ -1925,7 +1938,7 @@ Result:
 | AT-29 | INC-1 to INC-8 | Apply a script of 50 commits to a test vault: edit, add, delete, and rename notes, change headings, block IDs, aliases, tags, embeds, and images, change `semiotics.yml`, and force-push. After each commit, make an incremental build and a full build. | Each pair of `site/` folders is equal, byte for byte. |
 | AT-30 | Section 18.1 | Change one note in a vault of 10,000 notes. | The incremental build meets the target of section 18.1. |
 | AT-32 | BASE-1 to BASE-14, BASE-23, BASE-24, SEC-8 | Build the privacy test repository with `features.bases: true` and with `false`, and with `publish.attachments: referenced` and `all`. Then delete all content that is not published, and build again. | `grep -r PRIVATE-7F3A site/` finds nothing. No `.base` file is in `site/`. For each pair of builds before and after the deletion, the HTML of the pages with bases is equal, byte for byte. |
-| AT-33 | BASE-17 to BASE-22, BASE-26 to BASE-39 | Build the base test vault: one base for each layout, with `groupBy`, `groupOrder`, `sort`, `limit`, `summaries`, `displayName`, formulas that use each function of Appendix B, a `this` reference, and a view with the `map` layout. | The HTML is equal to the reference files. The `map` view gives `W-UNSUPPORTED`. The reference files agree with the reading view of the same vault in Obsidian, for the rows, the order, the groups, and the cell values. |
+| AT-33 | BASE-17 to BASE-22, BASE-26 to BASE-39, BASE-43 | Build the base test vault: one base for each layout, with `groupBy`, `groupOrder`, `sort`, `limit`, `summaries`, `displayName`, formulas that use each function of Appendix B, a `this` reference, and a view with the `map` layout. | The HTML is equal to the reference files. The `map` view gives `W-UNSUPPORTED` and a `<section class="base-view" data-base-layout="map">`. Its view keys give no `W-BASE`. The reference files agree with the reading view of the same vault in Obsidian, for the rows, the order, the groups, and the cell values. |
 | AT-34 | BASE-5, HTML-2, HTML-4 | Build a vault with a base block, a base embed, and a link to a base file, with `features.bases: false`, and with `unsupported_blocks: hide` and `code`. | No YAML of a base is in `site/`. The embed gives an unresolved span and `W-UNSUPPORTED`. |
 | AT-35 | INC-11, INC-12 | Apply a script of 30 commits to the base test vault: change a property of a note that a base shows, add a note that a filter selects, set `publish: false` on a row note, rename a row note, change a base file, and change `bases.private_properties`. After each commit, make an incremental build and a full build. | Each pair of `site/` folders is equal, byte for byte (INC-1). After the commit with `publish: false`, no page contains the data of that note. |
 | AT-36 | BASE-23 to BASE-25, SEC-11 | Build bases with YAML that is not valid, an unknown function, a regular expression with a back-reference, a formula with a type error, and a formula that goes above the evaluation step limit. | Each base shows the error text of BASE-23 or BASE-24. The page does not contain the expression or the error message. The log has one `W-BASE` for each problem. The build ends in the time limit of section 18.1. |
@@ -1998,7 +2011,7 @@ Suggested order of work: Git LFS, then incremental builds, then graph view. Each
 
 ### M6: v1.4
 
-- Bases (BASE-1 to BASE-42, HTML-4, INC-11, INC-12, SEC-11, decisions D21 to D26).
+- Bases (BASE-1 to BASE-43, HTML-4, INC-11, INC-12, SEC-11, decisions D21 to D26).
 - AT-32 to AT-38 pass.
 
 All M6 changes add to the public interface (section 18.3): the `features.bases` key, the `bases` keys, the page kind `base`, the template `base-page`, and `.Page.HasBases`. Thus M6 is a minor version. M6 does not depend on M5.
@@ -2042,12 +2055,12 @@ These items need a specification before work starts.
 | D15 | LFS server not available | Build error `E-LFS`. The live build does not change. | Warning. Publish the site without the files. |
 | D16 | Default of `SEMIOTICS_INCREMENTAL` | `true`. AT-29 proves the output is the same. | `false` for one minor version, then `true` |
 | D17 | Graph layout code | A copy of `d3-force` (ISC license) in the built-in theme, with a canvas renderer | Own small force layout. No third-party code. |
-| D21 | Default of `features.bases` | `true`. The base output contains only published data (BASE-6). | `false`. The owner turns it on. |
-| D22 | Default of `bases.pages` | `referenced`. A link to a base file works, as in Obsidian. | `none`. Bases show only where a note embeds them. |
-| D23 | Rows of a base | Published notes only, in v1.4. | Also published attachments, as in Obsidian. With `publish.attachments: referenced`, the set of attachments depends on the base output, so the order of the build steps becomes more difficult. |
-| D24 | `map` layout | Not supported. A map shows locations, and map tiles come from a different host (BP-13, DEF-5). | Support it with tiles from a host that the owner configures. |
-| D25 | Frontmatter that a base must not show | `bases.private_properties`, empty by default. | No key. The owner controls the views. A base can then show each property of each published note. |
-| D26 | Links in base cells as backlinks | No (BASE-15), as in Obsidian. | Yes. Each note in a base gets the note that contains the base as a backlink. |
+| D21 | Default of `features.bases` | Confirmed 2026-12-23. `true`. The base output contains only published data (BASE-6). | `false`. The owner turns it on. |
+| D22 | Default of `bases.pages` | Confirmed 2026-12-23. `referenced`. A link to a base file works, as in Obsidian. | `none`. Bases show only where a note embeds them. |
+| D23 | Rows of a base | Confirmed 2026-12-23. Published notes only, in v1.4. | Also published attachments, as in Obsidian. With `publish.attachments: referenced`, the set of attachments depends on the base output, so the order of the build steps becomes more difficult. |
+| D24 | `map` layout | Confirmed 2026-12-23: not in v1.4. Add it in a later version. The v1.4 work must not prevent it (BASE-43). A map shows locations, and map tiles come from a different host (BP-13, DEF-5). | Support it in v1.4 with tiles from a host that the owner configures. |
+| D25 | Frontmatter that a base must not show | Confirmed 2026-12-23. `bases.private_properties`, empty by default. | No key. The owner controls the views. A base can then show each property of each published note. |
+| D26 | Links in base cells as backlinks | Confirmed 2026-12-23. No (BASE-15), as in Obsidian. | Yes. Each note in a base gets the note that contains the base as a backlink. |
 
 ---
 
