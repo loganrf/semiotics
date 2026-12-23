@@ -4,7 +4,6 @@ package gitsync
 
 import (
 	"context"
-	"crypto/rsa"
 	"errors"
 	"fmt"
 	"net"
@@ -26,6 +25,7 @@ import (
 	gitserver "github.com/go-git/go-git/v5/plumbing/transport/server"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/loganrf/semiotics/internal/config"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -65,6 +65,7 @@ type Options struct {
 	URL              string
 	Branch           string // empty: the default branch of the remote
 	SSHKeyFile       string
+	SSHKey           []byte // PEM from SEMIOTICS_SSH_KEY; used before SSHKeyFile
 	SSHKeyPassphrase string
 	HostKeyCheck     string // accept-new | strict
 	KnownHostsFile   string // for strict
@@ -208,8 +209,8 @@ func isSSH(u string) bool {
 
 func (o Options) auth() (transport.AuthMethod, error) {
 	if isSSH(o.URL) {
-		if o.SSHKeyFile == "" {
-			return nil, fmt.Errorf("the repository URL uses SSH, but there is no SSH key: set SEMIOTICS_SSH_KEY_FILE")
+		if len(o.SSHKey) == 0 && o.SSHKeyFile == "" {
+			return nil, fmt.Errorf("the repository URL uses SSH, but there is no SSH key: set SEMIOTICS_SSH_KEY or SEMIOTICS_SSH_KEY_FILE")
 		}
 		ep, err := transport.NewEndpoint(o.URL)
 		if err != nil {
@@ -219,13 +220,24 @@ func (o Options) auth() (transport.AuthMethod, error) {
 		if user == "" {
 			user = "git"
 		}
-		// CFG-3: go-git reads the key with any file mode.
-		pk, err := gitssh.NewPublicKeysFromFile(user, o.SSHKeyFile, o.SSHKeyPassphrase)
-		if err != nil {
-			return nil, fmt.Errorf("read the SSH key %s: %w", o.SSHKeyFile, err)
+		var (
+			pk     *gitssh.PublicKeys
+			source = o.SSHKeyFile
+		)
+		if len(o.SSHKey) > 0 {
+			// KEY-1: the key from the environment. The error messages
+			// name the variable, never the key.
+			source = "from SEMIOTICS_SSH_KEY"
+			pk, err = gitssh.NewPublicKeys(user, o.SSHKey, o.SSHKeyPassphrase)
+		} else {
+			// CFG-3: go-git reads the key with any file mode.
+			pk, err = gitssh.NewPublicKeysFromFile(user, o.SSHKeyFile, o.SSHKeyPassphrase)
 		}
-		if err := checkKeyType(pk.Signer.PublicKey()); err != nil {
-			return nil, fmt.Errorf("SSH key %s: %w", o.SSHKeyFile, err)
+		if err != nil {
+			return nil, fmt.Errorf("read the SSH key %s: %w", source, err)
+		}
+		if err := config.CheckSSHKeyType(pk.Signer.PublicKey()); err != nil {
+			return nil, fmt.Errorf("SSH key %s: %w", source, err)
 		}
 		port := ep.Port
 		if port == 0 {
@@ -246,24 +258,6 @@ func (o Options) auth() (transport.AuthMethod, error) {
 		return &githttp.BasicAuth{Username: o.Username, Password: o.Token}, nil
 	}
 	return nil, nil
-}
-
-// checkKeyType accepts Ed25519, ECDSA, and RSA keys with 3072 bits or more
-// (spec section 6.2).
-func checkKeyType(k ssh.PublicKey) error {
-	switch t := k.Type(); {
-	case t == ssh.KeyAlgoED25519, strings.HasPrefix(t, "ecdsa-sha2-"):
-		return nil
-	case t == ssh.KeyAlgoRSA:
-		if ck, ok := k.(ssh.CryptoPublicKey); ok {
-			if rk, ok := ck.CryptoPublicKey().(*rsa.PublicKey); ok && rk.N.BitLen() < 3072 {
-				return fmt.Errorf("the RSA key has %d bits: use an RSA key with 3072 bits or more, or an Ed25519 key", rk.N.BitLen())
-			}
-		}
-		return nil
-	default:
-		return fmt.Errorf("the key type %s is not supported: use Ed25519, ECDSA, or RSA", t)
-	}
 }
 
 var knownHostsMu sync.Mutex
