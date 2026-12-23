@@ -57,6 +57,11 @@ type Site struct {
 
 	GraphPath  string // URL prefix of the global graph page (GRAPH-4)
 	GraphDepth int    // depth of the local graph (GRAPH-5)
+
+	// Bases (section 12.8).
+	BasesPages             string   // referenced | none (BASE-4)
+	BasesMaxRows           int      // rows in a view without a limit (BASE-29)
+	BasesPrivateProperties []string // properties that a base must not read (BASE-13)
 }
 
 // Problem is a configuration error or warning with its location.
@@ -74,7 +79,7 @@ func (p Problem) Error() string {
 }
 
 // FeatureNames are the keys of features in semiotics.yml.
-var FeatureNames = []string{"backlinks", "toc", "search", "feed", "math", "mermaid", "graph"}
+var FeatureNames = []string{"backlinks", "toc", "search", "feed", "math", "mermaid", "graph", "bases"}
 
 // schema describes semiotics.yml. A leaf is a kind name.
 var schema = map[string]any{
@@ -98,7 +103,10 @@ var schema = map[string]any{
 	},
 	"features": map[string]any{
 		"backlinks": "bool", "toc": "bool", "search": "bool", "feed": "bool", "math": "bool", "mermaid": "bool",
-		"graph": "bool",
+		"graph": "bool", "bases": "bool",
+	},
+	"bases": map[string]any{
+		"pages": "string", "max_rows": "int", "private_properties": "list",
 	},
 	"graph": map[string]any{
 		"path": "string", "depth": "int",
@@ -131,6 +139,8 @@ func DefaultSite() *Site {
 		FeedContent:        "summary",
 		GraphPath:          "graph",
 		GraphDepth:         1,
+		BasesPages:         "referenced",
+		BasesMaxRows:       1000,
 	}
 	for _, f := range FeatureNames {
 		s.Features[f] = true
@@ -222,6 +232,11 @@ func parseSite(data []byte, s *Site) (errs, warns []Problem) {
 			Path  *string `yaml:"path"`
 			Depth *int    `yaml:"depth"`
 		} `yaml:"graph"`
+		Bases struct {
+			Pages             *string  `yaml:"pages"`
+			MaxRows           *int     `yaml:"max_rows"`
+			PrivateProperties []string `yaml:"private_properties"`
+		} `yaml:"bases"`
 	}
 	if err := root.Decode(&raw); err != nil {
 		return []Problem{{Key: SiteFile, Message: err.Error()}}, warns
@@ -277,6 +292,13 @@ func parseSite(data []byte, s *Site) (errs, warns []Problem) {
 	setStr(&s.GraphPath, raw.Graph.Path)
 	if raw.Graph.Depth != nil {
 		s.GraphDepth = *raw.Graph.Depth
+	}
+	setStr(&s.BasesPages, raw.Bases.Pages)
+	if raw.Bases.MaxRows != nil {
+		s.BasesMaxRows = *raw.Bases.MaxRows
+	}
+	if raw.Bases.PrivateProperties != nil {
+		s.BasesPrivateProperties = raw.Bases.PrivateProperties
 	}
 	return errs, warns
 }
@@ -362,6 +384,10 @@ func (s *Site) validate() []Problem {
 	add(oneOf("markdown.unsupported_blocks", s.UnsupportedBlocks, "hide", "code"))
 	add(oneOf("feed.sort", s.FeedSort, "updated", "created"))
 	add(oneOf("feed.content", s.FeedContent, "summary", "full"))
+	add(oneOf("bases.pages", s.BasesPages, "referenced", "none"))
+	if s.BasesMaxRows < 1 || s.BasesMaxRows > 10000 {
+		errs = append(errs, Problem{Key: "bases.max_rows", Message: fmt.Sprintf("%d must be 1 to 10000", s.BasesMaxRows)})
+	}
 	if s.FeedLimit < 0 {
 		errs = append(errs, Problem{Key: "feed.limit", Message: "must not be negative"})
 	}

@@ -177,6 +177,52 @@
     });
   }
 
+  /* ---- Base views as tabs (BASE-34). Without JavaScript all views show. ---- */
+  $$(".base[data-base-views]").forEach(function (base) {
+    var views = $$(".base-view", base).filter(function (v) { return v.parentNode === base; });
+    if (views.length < 2) return;
+    var list = document.createElement("div");
+    list.className = "base-tabs";
+    list.setAttribute("role", "tablist");
+    var tabs = views.map(function (v, i) {
+      var t = document.createElement("button");
+      var title = v.querySelector(".base-view-title");
+      t.type = "button";
+      t.className = "base-tab";
+      t.id = v.id + "-tab";
+      t.textContent = title ? title.textContent : "View " + (i + 1);
+      t.setAttribute("role", "tab");
+      t.setAttribute("aria-controls", v.id);
+      v.setAttribute("role", "tabpanel");
+      v.setAttribute("aria-labelledby", t.id);
+      list.appendChild(t);
+      return t;
+    });
+    var select = function (i, focus) {
+      tabs.forEach(function (t, j) {
+        var on = i === j;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+        views[j].hidden = !on;
+      });
+      if (focus) tabs[i].focus();
+    };
+    tabs.forEach(function (t, i) {
+      t.addEventListener("click", function () { select(i, false); });
+      t.addEventListener("keydown", function (e) {
+        var k = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (k === undefined) return;
+        e.preventDefault();
+        select((k + tabs.length) % tabs.length, true);
+      });
+    });
+    base.insertBefore(list, views[0]);
+    base.setAttribute("data-tabs", "");
+    var hash = window.location.hash.slice(1), first = 0;
+    views.forEach(function (v, i) { if (v.id === hash) first = i; });
+    select(first, false);
+  });
+
   /* ---- Wide tables scroll horizontally ---- */
   $$(".content table").forEach(function (t) {
     var p = t.parentNode;

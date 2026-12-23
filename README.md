@@ -46,7 +46,7 @@ The full specification is in [SPEC.md](SPEC.md).
 | `SEMIOTICS_GIT_LFS` | `on` (default) gets the Git LFS objects of the published files. `off` does not publish LFS files. |
 | `SEMIOTICS_INCREMENTAL` | `true` (default) renders again only the notes that changed. The output is the same as a full build. |
 
-Each secret also has a `_FILE` form, for example `SEMIOTICS_WEBHOOK_SECRET_FILE`. SPEC.md, section 6 lists all variables. The graph view is on by default: each note page shows a local graph, and `/graph/` shows all notes. Set `features.graph: false` in `semiotics.yml` to turn it off. Put site options, such as the title and the publish rules, in `semiotics.yml` at the root of the repository (SPEC.md, section 6.4).
+Each secret also has a `_FILE` form, for example `SEMIOTICS_WEBHOOK_SECRET_FILE`. SPEC.md, section 6 lists all variables. The graph view is on by default: each note page shows a local graph, and `/graph/` shows all notes. Set `features.graph: false` in `semiotics.yml` to turn it off. Obsidian Bases (`.base` files, `base` code blocks and `![[X.base]]` embeds) show as static tables, cards, lists and kanban boards. Only published notes are rows, and the YAML source of a base is never published. Set `features.bases: false` to turn them off, and use `bases.private_properties` to keep properties off the site (SPEC.md, section 12.8). Put site options, such as the title and the publish rules, in `semiotics.yml` at the root of the repository (SPEC.md, section 6.4).
 
 ## Command-line interface
 

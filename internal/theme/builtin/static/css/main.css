@@ -1116,6 +1116,79 @@ details.callout[open] > summary::after { transform: rotate(90deg); }
 .embed-content > :first-child { margin-top: 0; }
 .embed-content h1, .embed-content h2 { font-size: 1.2rem; border: 0; }
 
+/* Bases (section 12.8). Static views: table, cards, list, kanban. With
+   JavaScript, js/main.js shows the views of one base as tabs (BASE-34). */
+.base { margin: 0 0 1.25em; }
+.base-view { margin: 0 0 1.25em; }
+.base-view[hidden] { display: none; }
+.content .base-view-title, .base-view-title {
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  border: 0;
+  font: 500 0.75rem/1rem var(--font-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.base-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0 0 var(--space-3); border-bottom: 1px solid var(--border); }
+.base-tab {
+  margin: 0 0 -1px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-bottom-color: var(--border);
+  background: none;
+  color: var(--text-muted);
+  font: 500 0.75rem/1rem var(--font-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.base-tab[aria-selected="true"] { border-color: var(--border); border-bottom-color: var(--paper); background: var(--paper); color: var(--text); }
+.base-tab:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.base[data-tabs] .base-view-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.content .base-table tbody .base-group th {
+  background: var(--paper);
+  text-transform: none;
+  letter-spacing: normal;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.base-table tfoot td { background: var(--bg-soft); border-top-color: var(--border-strong); }
+.base-summary-label { font: 500 0.6875rem/1rem var(--font-mono); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+.base-group-count {
+  display: inline-block;
+  margin-left: var(--space-1);
+  font: 500 0.75rem/1rem var(--font-mono);
+  color: var(--text-muted);
+}
+.base-group-title { margin: var(--space-3) 0 var(--space-2); font-size: 0.9375rem; }
+.content ul.base-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: var(--space-3);
+  margin: 0 0 1em;
+  padding: 0;
+  list-style: none;
+}
+.base-card { margin: 0; padding: var(--space-3); border: 1px solid var(--border); background: var(--paper-raised); }
+.base-card-image { margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--space-3); background: var(--bg-soft); }
+.base-card-image img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
+.base-card-title { font-weight: 600; }
+.base-card-props { margin: var(--space-2) 0 0; font-size: 0.875rem; line-height: 1.4286; }
+.base-card-props dt { font: 500 0.6875rem/1rem var(--font-mono); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+.base-card-props dd { margin: 0 0 var(--space-1); }
+.base-list-prop { color: var(--text-muted); }
+.base-list-prop::before { content: "\00b7"; margin: 0 0.4em; }
+.base-kanban { display: flex; gap: var(--space-3); overflow-x: auto; padding-bottom: var(--space-2); }
+.base-kanban-column { flex: 0 0 15rem; padding: var(--space-2); background: var(--bg-soft); border: 1px solid var(--border); }
+.base-kanban-column .base-group-title { margin-top: 0; }
+.content .base-kanban .base-cards { grid-template-columns: 1fr; margin: 0; }
+.base-empty, .base-more, .base-unsupported { color: var(--text-muted); font-size: 0.875rem; }
+.base-error { color: var(--text); font-size: 0.875rem; }
+.base-icon { font: 500 0.75rem/1rem var(--font-mono); }
+
 .embed-pdf { display: block; margin: 0 0 1.1em; }
 .embed-pdf iframe {
   display: block;
@@ -1294,6 +1367,9 @@ pre.mermaid svg { height: auto; }
 /* ---------- Print (DEF-9) ---------- */
 
 @media print {
+  .base-view[hidden] { display: block; }
+  .base-tabs { display: none; }
+  .base[data-tabs] .base-view-title { position: static; width: auto; height: auto; clip: auto; }
   :root, :root[data-scheme="dark"], :root:not([data-scheme="light"]) {
     color-scheme: light !important;
     --paper: #ffffff !important;

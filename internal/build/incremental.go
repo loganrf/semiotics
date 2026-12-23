@@ -41,6 +41,7 @@ const (
 	opWarn    = 'w'
 	opTag     = 't'
 	opImage   = 'i'
+	opBase    = 'b'
 )
 
 // CacheOp is one lookup of a render, with its result.
@@ -56,6 +57,8 @@ type CacheOp struct {
 	Line     int
 	Code     string
 	Msg      string
+	// Refs are the attachments that a base output uses (BASE-16).
+	Refs []string
 }
 
 // recHost records the lookups of one render.
@@ -94,6 +97,14 @@ func (h *recHost) ImageSize(key string) (int, int, bool) {
 	return w, hh, ok
 }
 
+func (h *recHost) Base(req markdown.BaseRequest) []byte {
+	out, refs, usedNow := h.b.renderBase(req, h)
+	src := sourceHash(req.Source)
+	h.ops = append(h.ops, CacheOp{Kind: opBase, From: req.From, Target: req.Key, Msg: req.View, Line: req.Seq,
+		Code: src, OK: usedNow, Refs: refs, Str: h.b.baseKey(req.From, req.Key, src, req.View, req.Seq)})
+	return out
+}
+
 // replay does the lookups of a cache entry again with the new link index
 // (INC-3). It returns false at the first result that changed. The render
 // is deterministic, so the lookups before that point are the same as in a
@@ -120,6 +131,17 @@ func (b *builder) replay(e *CacheEntry) bool {
 			if w != op.W || h != op.H || ok != op.OK {
 				return false
 			}
+		case opBase:
+			// INC-11, INC-12: the query data, the base source, and the
+			// build time.
+			if op.OK || b.baseKey(op.From, op.Target, op.Code, op.Msg, op.Line) != op.Str {
+				return false
+			}
+			b.mu.Lock()
+			for _, k := range op.Refs {
+				b.referenced[k] = true
+			}
+			b.mu.Unlock()
 		case opWarn:
 		default:
 			return false
@@ -156,7 +178,7 @@ func (b *builder) cacheKey() string {
 	h := sha256.New()
 	cfg, _ := json.Marshal(b.cfg)
 	env := b.in.Env
-	fmt.Fprintf(h, "v2\x00%s\x00%s\x00%s\x00%s\x00", version.Version, cfg, env.Domain, env.Scheme)
+	fmt.Fprintf(h, "v3\x00%s\x00%s\x00%s\x00%s\x00", version.Version, cfg, env.Domain, env.Scheme)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

@@ -21,6 +21,9 @@ type Options struct {
 	HardLineBreaks    bool
 	RawHTML           bool
 	UnsupportedBlocks string // hide | code
+	// Bases renders base blocks and base embeds (features.bases, section
+	// 12.8). False: base blocks are unsupported blocks (BASE-5).
+	Bases bool
 }
 
 // LinkKind is the kind of a link.
@@ -61,10 +64,13 @@ type Doc struct {
 	HasMath     bool
 	HasMermaid  bool
 	Unsupported int
-	Summary     string // plain text of the first paragraph
-	Text        string // plain text of the body, without embeds
-	WordCount   int
-	newlines    []int
+	// BaseBlocks counts the code blocks with the language base. They are
+	// never shown as code (BASE-2).
+	BaseBlocks int
+	Summary    string // plain text of the first paragraph
+	Text       string // plain text of the body, without embeds
+	WordCount  int
+	newlines   []int
 }
 
 // Line returns the file line number of a byte offset in Source.
@@ -277,7 +283,7 @@ func (t *transformer) Transform(root *ast.Document, reader text.Reader, pc parse
 			kind := LinkWiki
 			if v.Embed {
 				kind = LinkEmbed
-				if isNoteTarget(v.Target) {
+				if isNoteTarget(v.Target) || IsBaseTarget(v.Target) {
 					embeds = append(embeds, v)
 				}
 			}
@@ -313,6 +319,11 @@ func (t *transformer) Transform(root *ast.Document, reader text.Reader, pc parse
 			}
 			if unsupportedLangs[lang] {
 				d.Unsupported++
+				return ast.WalkSkipChildren, nil
+			}
+			if lang == "base" {
+				// BASE-2, BASE-39: no text of a base in the search index.
+				d.BaseBlocks++
 				return ast.WalkSkipChildren, nil
 			}
 			lines := v.Lines()
@@ -446,6 +457,9 @@ func markTask(c *TaskCheckBox) {
 		}
 	}
 }
+
+// IsBaseTarget tells if a link target is a base file (section 12.8).
+func IsBaseTarget(t string) bool { return strings.EqualFold(path.Ext(t), ".base") }
 
 func isNoteTarget(t string) bool {
 	ext := strings.ToLower(path.Ext(t))

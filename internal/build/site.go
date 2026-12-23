@@ -127,6 +127,7 @@ func (b *builder) notePage(ns *noteState) *model.Page {
 		NoIndex:        n.Props.NoIndex || !b.cfg.Indexing,
 		HasMath:        d.HasMath && b.cfg.Features["math"],
 		HasMermaid:     d.HasMermaid && b.cfg.Features["mermaid"],
+		HasBases:       hasBases(ns.html),
 		WordCount:      d.WordCount,
 		ReadingMinutes: minutes,
 		Params:         params,
@@ -220,17 +221,7 @@ func (b *builder) makeSite() *model.Site {
 	site.Home = b.root.page
 
 	// Breadcrumbs.
-	crumbsTo := func(f *folderState) []model.Link {
-		var chain []*folderState
-		for x := f; x != nil && x.rel != ""; x = x.parent {
-			chain = append([]*folderState{x}, chain...)
-		}
-		out := []model.Link{{Title: site.Home.Title, URL: "/"}}
-		for _, x := range chain {
-			out = append(out, model.Link{Title: x.model.Title, URL: x.url})
-		}
-		return out
-	}
+	crumbsTo := func(f *folderState) []model.Link { return b.crumbs(f, site) }
 	for _, ns := range b.order {
 		if ns.home || ns.folderNote != nil {
 			continue
@@ -245,6 +236,7 @@ func (b *builder) makeSite() *model.Site {
 		f.page.Breadcrumbs = crumbsTo(f)
 	}
 
+	b.basePages(site)
 	b.backlinks()
 	site.Tags = b.tags(site)
 
@@ -261,6 +253,19 @@ func (b *builder) makeSite() *model.Site {
 	}
 	site.Recent = recent
 	return site
+}
+
+// crumbs returns the breadcrumbs from the home page to a folder (PAGE-3).
+func (b *builder) crumbs(f *folderState, site *model.Site) []model.Link {
+	var chain []*folderState
+	for x := f; x != nil && x.rel != ""; x = x.parent {
+		chain = append([]*folderState{x}, chain...)
+	}
+	out := []model.Link{{Title: site.Home.Title, URL: "/"}}
+	for _, x := range chain {
+		out = append(out, model.Link{Title: x.model.Title, URL: x.url})
+	}
+	return out
 }
 
 // backlinks applies PAGE-1. It also makes the outlinks and the graph edges

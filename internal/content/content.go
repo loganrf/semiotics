@@ -72,8 +72,17 @@ type Vault struct {
 	// Hidden are notes that publish.exclude excludes. semiotics knows only
 	// their paths, so that links to them give the same output as links to
 	// notes that are not published (LINK-6, LINK-7).
-	Hidden   []string
+	Hidden []string
+	// Bases are the base files (section 12.8) that section 9.1 and
+	// publish.exclude do not exclude, sorted by path. A base file is never
+	// an attachment and is never copied to the build output (BASE-1).
+	Bases    []*File
 	Warnings []Warning
+}
+
+// IsBasePath tells if a path is a base file (section 12.8).
+func IsBasePath(p string) bool {
+	return strings.EqualFold(path.Ext(p), ".base")
 }
 
 // Matcher matches repository-relative paths with gitignore patterns.
@@ -187,6 +196,11 @@ func Scan(repoRoot string, cfg *config.Site, themeRel string, opts ...ScanOption
 			return err
 		}
 		f := File{Path: relRepo, Rel: relRoot, Abs: abs, Size: info.Size()}
+		if IsBasePath(name) {
+			// BASE-1: not an attachment. The base parser checks the size.
+			v.Bases = append(v.Bases, &f)
+			return nil
+		}
 		limit := int64(MaxAttachmentSize)
 		if isNote {
 			limit = MaxNoteSize
@@ -231,6 +245,7 @@ func Scan(repoRoot string, cfg *config.Site, themeRel string, opts ...ScanOption
 	}
 	sort.Slice(v.Notes, func(i, j int) bool { return v.Notes[i].Path < v.Notes[j].Path })
 	sort.Slice(v.Attachments, func(i, j int) bool { return v.Attachments[i].Path < v.Attachments[j].Path })
+	sort.Slice(v.Bases, func(i, j int) bool { return v.Bases[i].Path < v.Bases[j].Path })
 	sort.Strings(v.Hidden)
 	return v, nil
 }

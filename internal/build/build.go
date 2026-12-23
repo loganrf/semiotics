@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/loganrf/semiotics/internal/bases"
 	"github.com/loganrf/semiotics/internal/config"
 	"github.com/loganrf/semiotics/internal/content"
 	"github.com/loganrf/semiotics/internal/imagesize"
@@ -137,7 +138,15 @@ type builder struct {
 	lfsUsed       map[string]bool   // OIDs
 	lfsDownloaded int
 
-	edges         [][2]int // graph edges: indexes in order (GRAPH-1)
+	edges [][2]int // graph edges: indexes in order (GRAPH-1)
+
+	// Bases (section 12.8).
+	now           time.Time // the build time (BASE-19)
+	bases         map[string]*baseState
+	baseOrder     []*baseState
+	dsOnce        sync.Once
+	ds            *bases.Dataset
+	dsFiles       map[string]*bases.File
 	cacheUsed     map[string]bool
 	cacheErr      sync.Once
 	notesRendered int
@@ -164,6 +173,8 @@ func Run(in Input) *Result {
 		lfsFailed:  map[string]bool{},
 		lfsUsed:    map[string]bool{},
 		cacheUsed:  map[string]bool{},
+		bases:      map[string]*baseState{},
+		now:        time.Now().UTC(),
 	}
 	res := &Result{}
 	b.run(res)
@@ -228,6 +239,7 @@ func (b *builder) run(res *Result) {
 		HardLineBreaks:    cfg.HardLineBreaks,
 		RawHTML:           cfg.RawHTML,
 		UnsupportedBlocks: cfg.UnsupportedBlocks,
+		Bases:             cfg.Features["bases"],
 	})
 
 	themeDir, themeRel := "", ""
@@ -271,6 +283,7 @@ func (b *builder) run(res *Result) {
 		return
 	}
 	b.makeFolders()
+	b.findBases()
 	b.assignURLs()
 	if len(b.errors) > 0 {
 		return
@@ -283,6 +296,7 @@ func (b *builder) run(res *Result) {
 		b.attAbs[a.Path] = a.Abs
 	}
 	b.renderNotes()
+	b.renderBasePages()
 	site := b.makeSite()
 	b.writeOutput(res, site, themeDir)
 }
@@ -298,6 +312,10 @@ func (b *builder) parseNotes() {
 		if ns.doc.Unsupported > 0 && b.cfg.UnsupportedBlocks == "hide" {
 			b.warn(Diagnostic{Code: "W-UNSUPPORTED", Path: ns.n.Path,
 				Message: fmt.Sprintf("%d plugin code blocks (Dataview, Tasks, query) are not shown (HTML-2)", ns.doc.Unsupported)})
+		}
+		if ns.doc.BaseBlocks > 0 && !b.cfg.Features["bases"] {
+			b.warn(Diagnostic{Code: "W-UNSUPPORTED", Path: ns.n.Path,
+				Message: fmt.Sprintf("%d base blocks are not shown: features.bases is false (BASE-5)", ns.doc.BaseBlocks)})
 		}
 	}
 }
@@ -497,6 +515,14 @@ func (b *builder) assignURLs() {
 		claims = append(claims, &claim{sortKey: a.Rel, url: b.attachmentSlugURL(a.Rel), label: a.Path,
 			set: func(u string) { b.attURL[a.Path] = u }})
 	}
+	for _, st := range b.baseOrder {
+		st := st
+		if !st.referenced {
+			continue // BASE-4
+		}
+		claims = append(claims, &claim{sortKey: st.f.Rel, url: b.noteSlugURL(st.f.Rel), page: true, label: st.f.Path,
+			set: func(u string) { st.url = u }})
+	}
 	sort.SliceStable(claims, func(i, j int) bool { return claims[i].sortKey < claims[j].sortKey })
 
 	files := map[string]string{"index.html": "home page"}
@@ -615,6 +641,16 @@ func (b *builder) makeIndex() {
 	for _, a := range b.vault.Attachments {
 		b.idx.add(&entry{rel: a.Rel, key: a.Path, published: true, url: b.attURL[a.Path], title: path.Base(a.Rel)}, nil)
 	}
+	// Base files (BASE-3). With features.bases: false they are not
+	// published, and Resolve gives the output of BASE-5.
+	for _, f := range b.vault.Bases {
+		e := &entry{rel: f.Rel, key: f.Path, base: true, title: path.Base(f.Rel)}
+		if st := b.bases[f.Path]; st != nil {
+			e.published = true
+			e.url = st.url
+		}
+		b.idx.add(e, nil)
+	}
 }
 
 // ---- markdown.Host ----
@@ -625,6 +661,19 @@ func (b *builder) Resolve(from string, kind markdown.LinkKind, target string) ma
 		lower := strings.ToLower(target)
 		unsupported := strings.HasSuffix(lower, ".canvas") || strings.HasSuffix(lower, ".excalidraw") || strings.HasSuffix(lower, ".excalidraw.md")
 		return markdown.Resolution{Missing: !unsupported, Unsupported: unsupported}
+	}
+	if e.base {
+		// BASE-3 to BASE-5.
+		r := markdown.Resolution{Key: e.key, IsBase: true, Title: e.title, Ambiguous: amb}
+		switch {
+		case !e.published:
+			r.Unsupported = kind == markdown.LinkEmbed
+		case kind == markdown.LinkEmbed:
+			r.OK, r.URL = true, e.url
+		case e.url != "":
+			r.OK, r.URL = true, e.url
+		}
+		return r
 	}
 	r := markdown.Resolution{OK: e.published, URL: e.url, Key: e.key, IsNote: e.note, Title: e.title, Ambiguous: amb}
 	if e.published && !e.note {
@@ -726,5 +775,5 @@ func parallel(n int, fn func(i int)) {
 
 // buildInfo returns the build info for templates and the manifest.
 func (b *builder) buildInfo() model.BuildInfo {
-	return model.BuildInfo{ID: b.in.BuildID, Commit: b.in.Commit, Time: time.Now().UTC(), Version: version.Version}
+	return model.BuildInfo{ID: b.in.BuildID, Commit: b.in.Commit, Time: b.now, Version: version.Version}
 }
