@@ -1843,7 +1843,7 @@ Then open `http://localhost:8080/`.
 Verify the signature with cosign 2 or later:
 
 ```sh
-cosign verify ghcr.io/loganrf/semiotics:1.1.0 \
+cosign verify ghcr.io/loganrf/semiotics:1.4.0 \
   --certificate-identity-regexp '^https://github\.com/loganrf/semiotics/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -1851,8 +1851,8 @@ cosign verify ghcr.io/loganrf/semiotics:1.1.0 \
 Show the SBOM and the provenance:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.1.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.4.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/loganrf/semiotics:1.4.0 --format '{{ json .Provenance }}'
 ```
 
 ### 19.11 A vault with images in Git LFS
